@@ -988,6 +988,14 @@ export function formatCustomerPrices(raw: Record<string, any>): Record<string, a
     ? sourceObj.map((item: any) => [item.tld_label || item.tld || item.name || item.extension || "", item])
     : Object.entries(sourceObj);
 
+  // Liquid upstream sends IDR prices in THOUSANDS with 2 decimals:
+  // "150.00" = Rp 150.000, "1150.00" = Rp 1.150.000. Scale EVERY value ×1000 —
+  // unconditionally. The old `num < 1000 ? num * 1000 : num` heuristic
+  // misclassified multi-year cumulative prices ≥ Rp 1 juta (raw ≥ 1000, e.g.
+  // .com 5y "1150" → 1150) as already-rupiah and corrupted create_years /
+  // renew_years (and every tenor ≥5y pricing on DomainRegisterPage).
+  const toIdr = (num: number) => Math.round(num * 1000);
+
   const formatYearsMap = (yearsMap: Record<string, any> | undefined) => {
     if (!yearsMap || typeof yearsMap !== "object") return undefined;
     const res: Record<number, number> = {};
@@ -995,7 +1003,7 @@ export function formatCustomerPrices(raw: Record<string, any>): Record<string, a
       if (val !== undefined && val !== null && val !== "") {
         const numVal = Number(val);
         if (!isNaN(numVal)) {
-          res[Number(yr)] = numVal < 1000 ? Math.round(numVal * 1000) : Math.round(numVal);
+          res[Number(yr)] = toIdr(numVal);
         }
       }
     }
@@ -1006,7 +1014,7 @@ export function formatCustomerPrices(raw: Record<string, any>): Record<string, a
     if (val === undefined || val === null || val === "") return null;
     const num = Number(val);
     if (isNaN(num)) return null;
-    return num < 1000 ? Math.round(num * 1000) : Math.round(num);
+    return toIdr(num);
   };
 
   for (const [key, item] of entries) {
