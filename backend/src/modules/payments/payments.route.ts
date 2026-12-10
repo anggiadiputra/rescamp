@@ -1,6 +1,6 @@
 import { Elysia, t } from "elysia";
 import { buildWebhookReceiptId, isDuplicateKeyError, sumopodClient } from "../../lib/sumopod";
-import { processWebhookPayload } from "./payments.service";
+import { processWebhookPayload, processUnsignedSumopodNotification } from "./payments.service";
 import { db } from "../../db";
 import { transactions, domains, customers, webhookReceipts } from "../../db/schema";
 import { eq, and, or } from "drizzle-orm";
@@ -46,10 +46,14 @@ export const paymentRoutes = new Elysia({ prefix: "/payments" })
       const svixTimestamp = headers["svix-timestamp"] as string;
       const svixSignature = headers["svix-signature"] as string;
       const tokenHeader = headers["x-webhook-token"] as string;
+      // `parse: "text"` below hands us the exact bytes Sumopod signed. The Svix
+      // HMAC must be computed over those bytes; re-serialising a parsed object
+      // (spacing, key order, escapes) made every genuine signature fail.
       const rawBody = typeof body === "string" ? body : JSON.stringify(body);
 
       // Verify authentication via token header or Svix HMAC signature
-      const isTokenValid = await sumopodClient.verifyWebhookToken(tokenHeader);
+      // Missing Sumopod config must fail closed as 401, not surface as a 500.
+      const isTokenValid = await sumopodClient.verifyWebhookToken(tokenHeader).catch(() => false);
       let isSigValid = false;
 
       // Read HMAC secret fresh from DB/env (not from a cached singleton)
@@ -74,7 +78,22 @@ export const paymentRoutes = new Elysia({ prefix: "/payments" })
         return { error: "Invalid webhook token or signature" };
       }
 
-      const payload = typeof body === "string" ? JSON.parse(body) : body;
+      let payload: any;
+      try {
+        payload = JSON.parse(rawBody);
+      } catch {
+        set.status = 400;
+        return { error: "Invalid JSON body" };
+      }
+
+      if (!isSigValid) {
+        // Authenticated by the static token only: never trust the payload's
+        // status/amount — re-check the payment at Sumopod (see
+        // processUnsignedSumopodNotification).
+        const result = await processUnsignedSumopodNotification(payload);
+        return { received: true, result };
+      }
+
       const receiptId = buildWebhookReceiptId(svixId, rawBody);
       try {
         await db.insert(webhookReceipts).values({ id: receiptId });
@@ -97,6 +116,7 @@ export const paymentRoutes = new Elysia({ prefix: "/payments" })
       }
     },
     {
+      parse: "text",
       beforeHandle: rateLimit(webhookRateLimiter, "Terlalu banyak request webhook."),
       detail: { tags: ["Payments"], summary: "Sumopod payment gateway webhook callback listener" },
     }
@@ -158,6 +178,39 @@ export const paymentRoutes = new Elysia({ prefix: "/payments" })
         return "Amount Mismatch";
       }
 
+      // `reference` is NOT covered by the signature either. It used to become
+      // the payment_id, and the core looks transactions up by payment_id
+      // FIRST — so a replayed valid callback for a paid order A carrying
+      // reference=<payment id of order B> provisioned B for free. Only the
+      // reference we stored at checkout is trusted.
+      if (reference && tx.paymentId && String(reference) !== String(tx.paymentId)) {
+        console.warn(`[duitku callback] reference mismatch for ${merchantOrderId}`);
+        set.status = 400;
+        return "Reference Mismatch";
+      }
+
+      // The callback signature covers merchantCode+amount+orderId only — NOT
+      // resultCode — so a captured callback for this order could be replayed
+      // with resultCode "00". Confirm success with Duitku before provisioning.
+      if (resultCode === "00") {
+        const { DuitkuClient } = await import("../../lib/duitku");
+        let confirmed = false;
+        try {
+          const st = await new DuitkuClient().checkStatus(String(merchantOrderId));
+          confirmed = st?.statusCode === "00";
+        } catch (e: any) {
+          // Duitku retries non-200 callbacks, so a transient check failure is retried.
+          console.warn(`[duitku callback] checkStatus failed for ${merchantOrderId}:`, e?.message || e);
+          set.status = 503;
+          return "Status Check Failed";
+        }
+        if (!confirmed) {
+          console.warn(`[duitku callback] resultCode 00 not confirmed by checkStatus for ${merchantOrderId}`);
+          set.status = 200;
+          return "OK";
+        }
+      }
+
       // Normalisasi ke bentuk event internal yang sama dengan Sumopod
       const eventType =
         resultCode === "00" ? "payment.completed"
@@ -168,7 +221,7 @@ export const paymentRoutes = new Elysia({ prefix: "/payments" })
         event_type: eventType,
         data: {
           order_id: String(merchantOrderId),
-          payment_id: String(reference || tx.paymentId || ""),
+          payment_id: String(tx.paymentId || ""),
           amount: Math.round(cbAmount),
           channel: String(cb.paymentCode || ""),
           issuer_code: String(cb.issuerCode || ""),
@@ -190,9 +243,11 @@ export const paymentRoutes = new Elysia({ prefix: "/payments" })
   // Status check for frontend & payment link status polling
   .get(
     "/status/:orderId",
-    async ({ params, store, set }) => {
-      const userId = Number((store as any)?.user?.sub || 0);
-      const role = String((store as any)?.user?.role || "");
+    async (ctx: any) => {
+      const { params, set } = ctx;
+      // Per-request identity set by authGuard (never the shared app `store`).
+      const userId = Number(ctx.authUser?.sub || 0);
+      const role = String(ctx.authUser?.role || "");
       const { orderId } = params;
 
         const cleanOrderId = String(orderId || "").trim();

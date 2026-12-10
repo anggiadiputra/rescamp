@@ -115,6 +115,22 @@ export async function ensureDatabaseSchema() {
         INDEX payment_events_created_idx (created_at)
       )
     `);
+    // order_id UNIQUE is the double-submit/double-charge gate in
+    // createDomainOrderPayment. It is created by migration 0008 (which first
+    // de-duplicates existing rows), not here — just make a missing index loud.
+    try {
+      const [rows] = (await db.execute(sql`
+        SELECT 1 FROM information_schema.statistics
+        WHERE table_schema = DATABASE() AND table_name = 'transactions'
+          AND index_name = 'order_id_unique' AND non_unique = 0
+        LIMIT 1
+      `)) as any;
+      if (!Array.isArray(rows) || rows.length === 0) {
+        console.error("[db] UNIQUE index transactions.order_id_unique is MISSING — double orders/charges are possible. Run `bun run db:migrate` (migration 0008).");
+      }
+    } catch (idxErr: any) {
+      console.warn("[db] order_id_unique check skipped:", idxErr?.message || idxErr);
+    }
     // One-time bootstrap: promote the most relevant master reseller to admin if no
     // admin exists yet. Deliberately non-fatal — this idempotent data migration
     // re-runs on every boot, so a failure here must never block server startup

@@ -5,12 +5,11 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
 import { useCachedFetch } from "../contexts/DataCacheContext";
 import type { Domain, PaginatedResponse } from "../lib/types";
+import { formatRupiah } from "../lib/money";
 
 function fmtBalance(amount: any, currency: string = "IDR"): string {
-  const num = Number(amount || 0);
-  if (isNaN(num)) return `${currency} 0`;
-  const actual = num < 1000 && currency === "IDR" ? num * 1000 : num;
-  return `${currency} ${Math.round(actual).toLocaleString("id-ID")}`;
+  if (currency !== "IDR") return `${currency} ${Math.round(Number(amount) || 0).toLocaleString("id-ID")}`;
+  return formatRupiah(amount, "IDR", "IDR 0");
 }
 
 function formatDateOnly(dateStr?: string | null): string {

@@ -7,6 +7,7 @@ import type { Domain, PaginatedResponse } from "../lib/types";
 import { useSettings } from "../contexts/SettingsContext";
 import { useCachedFetch } from "../contexts/DataCacheContext";
 import { useAuth } from "../contexts/AuthContext";
+import { toRupiah } from "../lib/money";
 
 const RENEW_SOON_DAYS = 30;
 
@@ -44,7 +45,7 @@ function tldFromDomainName(name?: string | null): string {
 }
 
 /**
- * Renewal price per year from /billing/prices (values < 1000 are in thousands).
+ * Renewal price per year from /billing/prices (unit handling: lib/money toRupiah).
  * Tries the API-provided `tld` first, then falls back to the suffix derived from
  * the domain name itself — a stale/absent `tld` must not blank the column.
  */
@@ -55,8 +56,8 @@ function renewPriceFor(prices: Record<string, any> | null | undefined, domain: D
   ].filter(Boolean);
   for (const key of keys) {
     const info = prices?.[key];
-    const raw = Number(info?.price_renew);
-    if (info && Number.isFinite(raw) && raw > 0) return raw < 1000 ? raw * 1000 : raw;
+    const rupiah = info ? toRupiah(info.price_renew) : null;
+    if (rupiah !== null) return rupiah;
   }
   return null;
 }

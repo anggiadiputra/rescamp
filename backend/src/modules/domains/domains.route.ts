@@ -1,5 +1,5 @@
 import { Elysia } from "elysia";
-import { domainRegisterSchema, domainRenewSchema, nameserverSchema, authCodeSchema, suspendSchema } from "./domains.schema";
+import { domainRegisterSchema, domainRenewSchema, nameserverSchema, authCodeSchema, suspendSchema, transferSchema, privacyBuySchema } from "./domains.schema";
 import * as h from "./domains.handler";
 import { authGuard, resellerGuard } from "../../middleware/auth";
 import { dnsRoutes } from "../dns/dns.route";
@@ -19,15 +19,15 @@ export const domainRoutes = new Elysia({ prefix: "/domains" })
     app
       .post("/", h.register as any, { body: domainRegisterSchema, detail: { tags: ["Domains"], summary: "Register domain" } })
       .post("/order", h.register as any, { body: domainRegisterSchema, detail: { tags: ["Domains"], summary: "Register domain order (Sumopod Gateway)" } })
-      .post("/transfer", h.transfer as any, { detail: { tags: ["Domains"], summary: "Transfer domain" } })
-      .post("/transfer-order", h.transfer as any, { detail: { tags: ["Domains"], summary: "Transfer domain order (Sumopod Gateway)" } })
+      .post("/transfer", h.transfer as any, { body: transferSchema, detail: { tags: ["Domains"], summary: "Transfer domain" } })
+      .post("/transfer-order", h.transfer as any, { body: transferSchema, detail: { tags: ["Domains"], summary: "Transfer domain order (Sumopod Gateway)" } })
       .post("/sync", h.sync as any, { beforeHandle: resellerGuard, detail: { tags: ["Domains"], summary: "Sync domains from Resellercamp (reseller only)" } })
       .get("/remote", h.listRemote as any, { detail: { tags: ["Domains"], summary: "List domains live from Resellercamp (no DB cache)" } })
       .get("/", h.list as any, { detail: { tags: ["Domains"], summary: "List domains" } })
       .get("/:id", h.detail as any, { detail: { tags: ["Domains"], summary: "Get domain" } })
       .post("/:id/renew", h.renew as any, { body: domainRenewSchema, detail: { tags: ["Domains"], summary: "Renew domain" } })
       .post("/:id/renew-order", h.renew as any, { body: domainRenewSchema, detail: { tags: ["Domains"], summary: "Renew domain order (Sumopod Gateway)" } })
-      .post("/:id/privacy/buy", h.buyPrivacy as any, { detail: { tags: ["Domains"], summary: "Buy WHOIS Privacy protection" } })
+      .post("/:id/privacy/buy", h.buyPrivacy as any, { body: privacyBuySchema, detail: { tags: ["Domains"], summary: "Buy WHOIS Privacy protection" } })
       .post("/:id/raa-verification/resend", h.resendRaa as any, { detail: { tags: ["Domains"], summary: "Resend ICANN RAA verification email" } })
       .put("/:id/locked", h.lock as any, { detail: { tags: ["Domains"], summary: "Lock domain" } })
       .delete("/:id/locked", h.unlock as any, { detail: { tags: ["Domains"], summary: "Unlock domain" } })

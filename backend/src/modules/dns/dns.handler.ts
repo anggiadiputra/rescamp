@@ -6,7 +6,7 @@ import { AppError } from "../../lib/error";
 import { resolveResellerCreds } from "../../lib/reseller-creds";
 
 async function getUser(ctx: any) {
-  const userId = Number(ctx.store?.user?.sub);
+  const userId = Number(ctx.authUser?.sub);
   const [user] = await db.select().from(users).where(eq(users.id, userId));
   if (!user) throw new AppError("User not found", 404);
   return user;

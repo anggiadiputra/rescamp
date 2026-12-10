@@ -16,38 +16,69 @@ export default function ForwardingPage() {
   const [emailFwds, setEmailFwds] = useState<any[]>([]);
   const [emailOpen, setEmailOpen] = useState(false);
   const [emailForm, setEmailForm] = useState({ email: "", forward_to: "" });
+  // Every action awaits the API: failures used to be unhandled rejections with
+  // no feedback, and buttons stayed clickable (double submits).
+  const [busy, setBusy] = useState<string | null>(null);
+  const base = `/domains/${encodeURIComponent(id || "")}`;
+
+  async function reloadEmailFwds() {
+    const res = await api.get<any>(`${base}/email-forwarding`);
+    setEmailFwds(Array.isArray(res) ? res : res?.data || []);
+  }
 
   useEffect(() => {
     setLoading(true);
     Promise.all([
-      api.get<any>(`/domains/${id}/domain-forwarding`).catch(() => null),
-      api.get<any>(`/domains/${id}/email-forwarding`).catch(() => []),
+      api.get<any>(`${base}/domain-forwarding`).catch(() => null),
+      api.get<any>(`${base}/email-forwarding`).catch(() => []),
     ]).then(([df, ef]) => {
       setDomainFwd(df);
       setDfUrl(df?.destination_url || "");
       setEmailFwds(Array.isArray(ef) ? ef : ef?.data || []);
     }).finally(() => setLoading(false));
-  }, [id]);
+  }, [base]);
 
   async function updateDomainFwd() {
-    await api.put(`/domains/${id}/domain-forwarding`, { destination_url: dfUrl, enabled: true });
-    toast("Domain forwarding updated");
+    if (busy) return;
+    setBusy("domain");
+    try {
+      await api.put(`${base}/domain-forwarding`, { destination_url: dfUrl, enabled: true });
+      toast("Domain forwarding updated");
+    } catch (err: any) {
+      toast(err?.message || "Gagal menyimpan domain forwarding", "error");
+    } finally {
+      setBusy(null);
+    }
   }
 
   async function createEmailFwd() {
-    await api.post(`/domains/${id}/email-forwarding`, { email: emailForm.email, forward_to: emailForm.forward_to });
-    setEmailOpen(false);
-    setEmailForm({ email: "", forward_to: "" });
-    const res = await api.get<any>(`/domains/${id}/email-forwarding`);
-    setEmailFwds(Array.isArray(res) ? res : res?.data || []);
-    toast("Email forwarding created");
+    if (busy) return;
+    setBusy("create");
+    try {
+      await api.post(`${base}/email-forwarding`, { email: emailForm.email, forward_to: emailForm.forward_to });
+      setEmailOpen(false);
+      setEmailForm({ email: "", forward_to: "" });
+      toast("Email forwarding created");
+      await reloadEmailFwds().catch(() => toast("Forwarding tersimpan, tetapi daftar gagal dimuat ulang", "error"));
+    } catch (err: any) {
+      toast(err?.message || "Gagal menambah email forwarding", "error");
+    } finally {
+      setBusy(null);
+    }
   }
 
   async function deleteEmailFwd(email: string) {
-    await api.delete(`/domains/${id}/email-forwarding/${email}`);
-    const res = await api.get<any>(`/domains/${id}/email-forwarding`);
-    setEmailFwds(Array.isArray(res) ? res : res?.data || []);
-    toast("Email forwarding deleted");
+    if (busy) return;
+    setBusy(`delete:${email}`);
+    try {
+      await api.delete(`${base}/email-forwarding/${encodeURIComponent(email)}`);
+      toast("Email forwarding deleted");
+      await reloadEmailFwds().catch(() => toast("Forwarding terhapus, tetapi daftar gagal dimuat ulang", "error"));
+    } catch (err: any) {
+      toast(err?.message || "Gagal menghapus email forwarding", "error");
+    } finally {
+      setBusy(null);
+    }
   }
 
   if (loading) return <LoadingSpinner />;
@@ -73,7 +104,7 @@ export default function ForwardingPage() {
             <input value={dfUrl} onChange={(e) => setDfUrl(e.target.value)}
               className="w-full px-3.5 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-black font-mono"
               placeholder="https://example.com" />
-            <Button onClick={updateDomainFwd}>Save</Button>
+            <Button onClick={updateDomainFwd} loading={busy === "domain"} disabled={!!busy}>Save</Button>
           </div>
         </Card>
       )}
@@ -94,7 +125,7 @@ export default function ForwardingPage() {
                     <p className="text-xs font-mono text-gray-800">{f.email || f.from}</p>
                     <p className="text-[10px] text-gray-400">→ {f.forward_to || f.to}</p>
                   </div>
-                  <Button variant="danger" onClick={() => deleteEmailFwd(f.email || f.from)}>Delete</Button>
+                  <Button variant="danger" onClick={() => deleteEmailFwd(f.email || f.from)} loading={busy === `delete:${f.email || f.from}`} disabled={!!busy}>Delete</Button>
                 </div>
               ))}
             </div>
@@ -113,7 +144,7 @@ export default function ForwardingPage() {
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <Button variant="secondary" onClick={() => setEmailOpen(false)}>Cancel</Button>
-                <Button onClick={createEmailFwd}>Save</Button>
+                <Button onClick={createEmailFwd} loading={busy === "create"} disabled={!!busy}>Save</Button>
               </div>
             </div>
           </Modal>

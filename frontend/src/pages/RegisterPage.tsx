@@ -5,6 +5,7 @@ import { useSettings } from "../contexts/SettingsContext";
 import { Card, Button, InfoBanner, TurnstileWidget, WaBadge, toast, PasswordInput } from "../components/ui";
 import { api } from "../lib/api";
 import { KeyRound, ArrowLeft } from "lucide-react";
+import { safeInternalPath } from "../lib/redirect";
 
 const COUNTRIES = [
   { code: "ID", name: "Indonesia", phone_cc: "62" },
@@ -22,7 +23,7 @@ export default function RegisterPage() {
   const { settings } = useSettings();
   const nav = useNavigate();
   const [searchParams] = useSearchParams();
-  const redirect = searchParams.get("redirect") || "/domains";
+  const redirect = safeInternalPath(searchParams.get("redirect"));
 
   const [form, setForm] = useState({
     name: "", email: "", password: "",

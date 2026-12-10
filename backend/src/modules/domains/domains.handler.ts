@@ -7,7 +7,7 @@ import { AppError } from "../../lib/error";
 import { resolveOrderCustomerId } from "../../lib/tenant-access";
 
 async function getUser(ctx: any) {
-  const userId = Number(ctx.store?.user?.sub);
+  const userId = Number(ctx.authUser?.sub);
   const [user] = await db.select().from(users).where(eq(users.id, userId));
   if (!user) throw new AppError("User not found", 404);
   return user;
@@ -23,7 +23,7 @@ import { resolveResellerCreds, resolveCredsFromUser } from "../../lib/reseller-c
 // to a customer. Only an unauthenticated visitor may use the master reseller
 // key, and only for public availability/pricing checks.
 async function getResellerCreds(ctx: any) {
-  const userId = Number(ctx.store?.user?.sub);
+  const userId = Number(ctx.authUser?.sub);
   if (userId && !isNaN(userId)) {
     const u = await getUser(ctx);
     const creds = await resolveResellerCreds(u.id);
@@ -103,14 +103,23 @@ export async function renew(ctx: any) {
   const creds = user.role === "customer" ? await getResellerCreds(ctx) : user;
   const years = Number(ctx.body?.years || 1);
   const purchasePrivacyProtection = Boolean(ctx.body?.purchase_privacy_protection ?? ctx.body?.privacy_protection);
-  const result = await svc.orderRenewDomain(creds as any, user, ctx.params.id, years, { purchasePrivacyProtection });
+  // Forward the checkout gateway choice — it was dropped here, so renewals
+  // always went to Sumopod even when the customer picked Duitku.
+  const result = await svc.orderRenewDomain(creds as any, user, ctx.params.id, years, {
+    purchasePrivacyProtection,
+    gateway: ctx.body?.gateway,
+    payment_method: ctx.body?.payment_method,
+  });
   return { data: result };
 }
 
 export async function buyPrivacy(ctx: any) {
   const user = await getUser(ctx);
   const creds = user.role === "customer" ? await getResellerCreds(ctx) : user;
-  const result = await svc.orderBuyPrivacy(creds as any, user, ctx.params.id);
+  const result = await svc.orderBuyPrivacy(creds as any, user, ctx.params.id, {
+    gateway: ctx.body?.gateway,
+    payment_method: ctx.body?.payment_method,
+  });
   return { data: result };
 }
 

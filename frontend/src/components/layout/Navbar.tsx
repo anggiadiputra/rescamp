@@ -6,7 +6,7 @@ import { api } from "../../lib/api";
 import {
   Globe, LogIn, UserPlus, LogOut, User, Menu, ChevronDown, Wallet, X, Eye, EyeOff, LayoutDashboard,
 } from "lucide-react";
-import { Button } from "../ui";
+import { Button, toast } from "../ui";
 import { hasResellerCapabilities } from "../../lib/types";
 
 export function Navbar({ onToggleSidebar }: { onToggleSidebar?: () => void }) {
@@ -200,10 +200,13 @@ export function Navbar({ onToggleSidebar }: { onToggleSidebar?: () => void }) {
                       </Link>
                       <div className="my-1 border-t border-gray-100" />
                       <button
-                        onClick={() => {
+                        onClick={async () => {
                           setProfileOpen(false);
-                          logout();
-                          nav("/login");
+                          if (await logout()) {
+                            nav("/login");
+                          } else {
+                            toast("Gagal keluar: server tidak dapat dihubungi. Periksa koneksi lalu coba lagi.", "error");
+                          }
                         }}
                         className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
                       >

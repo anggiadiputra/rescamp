@@ -153,7 +153,7 @@ const DEFAULT_SETTINGS: Record<string, string> = {
   reseller_api_key: env.RESELLER_API_KEY || "",
 };
 
-const SECRET_SETTING_FIELDS = new Set([
+export const SECRET_SETTING_FIELDS = new Set([
   "sumopod_api_key", "sumopod_webhook_secret", "sumopod_webhook_token",
   "kirisan_token", "kirisan_channel_key", "smtp_pass", "brevo_api_key",
   "fonnte_token", "s3_access_key", "s3_secret_key", "turnstile_secret_key",
@@ -166,9 +166,22 @@ export async function encodeSettingValue(key: string, value: string): Promise<st
   return encrypt(value);
 }
 
+// Decryption is PBKDF2 (100k iterations) per value, and getSystemSettings()
+// decrypts every secret on every call — including the unauthenticated
+// /settings/public endpoint and each webhook — which let anyone burn CPU.
+// Cache by CIPHERTEXT: a changed secret has a new ciphertext (fresh salt), so
+// no invalidation is needed and a stale plaintext can never be served.
+const decryptedSettingCache = new Map<string, string>();
+const DECRYPTED_SETTING_CACHE_MAX = 256;
+
 export async function decodeSettingValue(key: string, value: string): Promise<string> {
   if (!SECRET_SETTING_FIELDS.has(key) || !value || !value.startsWith("v2:")) return value;
-  return decrypt(value);
+  const cached = decryptedSettingCache.get(value);
+  if (cached !== undefined) return cached;
+  const plain = await decrypt(value);
+  if (decryptedSettingCache.size >= DECRYPTED_SETTING_CACHE_MAX) decryptedSettingCache.clear();
+  decryptedSettingCache.set(value, plain);
+  return plain;
 }
 
 let isTableInitialized = false;
@@ -427,6 +440,7 @@ export async function testKirisanConnection(payload: {
 
   const res = await fetch(`${apiUrl}/send`, {
     method: "POST",
+    signal: AbortSignal.timeout(15_000),
     headers: {
       "Authorization": `Bearer ${token}`,
       "Content-Type": "application/json",
@@ -480,6 +494,7 @@ export async function testEmailConnection(payload: {
 
   const brevoRes = await fetch("https://api.brevo.com/v3/smtp/email", {
     method: "POST",
+    signal: AbortSignal.timeout(15_000),
     headers: {
       "api-key": apiKey,
       "accept": "application/json",

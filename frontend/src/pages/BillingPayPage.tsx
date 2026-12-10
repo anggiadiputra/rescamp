@@ -1,9 +1,23 @@
 import { useCallback, useEffect, useState } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import { Card, Button, LoadingSpinner } from "../components/ui";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { useSettings } from "../contexts/SettingsContext";
 import { Lock, ArrowRight, CheckCircle2, Clock, AlertCircle, Copy, ShieldCheck, Check } from "lucide-react";
+import QRCode from "qrcode";
+
+// Server status is the source of truth; the client clock only drives the
+// countdown of a still-pending invoice.
+type PayState = "paid" | "paid_manual" | "cancelled" | "expired" | "pending";
+function resolvePayState(serverStatus: string, timerExpired: boolean): PayState {
+  if (serverStatus === "completed" || serverStatus === "processing_domain") return "paid";
+  // Paid, but provisioning needs a retry / operator (backend never downgrades
+  // a paid order) — still a successful payment from the customer's view.
+  if (serverStatus === "action_required") return "paid_manual";
+  if (serverStatus === "cancelled" || serverStatus === "failed") return "cancelled";
+  if (serverStatus === "expired") return "expired";
+  return timerExpired ? "expired" : "pending";
+}
 
 export default function BillingPayPage() {
   const { settings } = useSettings();
@@ -33,6 +47,8 @@ export default function BillingPayPage() {
   const [isExpired, setIsExpired] = useState(false);
   const [copied, setCopied] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState("");
+  const [qrError, setQrError] = useState(false);
 
   const refresh = useCallback(async (isInitial = false) => {
     if (!orderId) return;
@@ -69,13 +85,40 @@ export default function BillingPayPage() {
       }
       setFetchError(null);
     } catch (err: any) {
-      setFetchError(err?.message || `HTTP ${err?.status || "?"}`);
+      const status = err instanceof ApiError ? err.status : 0;
+      setFetchError(
+        status === 404 ? "Invoice tidak ditemukan."
+        : status === 403 ? "Anda tidak memiliki akses ke invoice ini."
+        : err?.message || "Gagal memuat invoice.",
+      );
     } finally {
       if (isInitial) setLoading(false); else setRefreshing(false);
     }
   }, [orderId]);
 
   useEffect(() => { refresh(true); }, [refresh]);
+
+  // Render the QRIS payload locally. It used to be sent to api.qrserver.com,
+  // which leaked the transaction and let a third party decide which QR the
+  // customer pays.
+  useEffect(() => {
+    if (!qrModalOpen || !data?.qrString) return;
+    let cancelled = false;
+    setQrError(false);
+    QRCode.toDataURL(data.qrString, { width: 440, margin: 1, errorCorrectionLevel: "M" })
+      .then((url) => { if (!cancelled) setQrDataUrl(url); })
+      .catch(() => { if (!cancelled) setQrError(true); });
+    return () => { cancelled = true; };
+  }, [qrModalOpen, data?.qrString]);
+
+  // Keep a pending invoice in sync with the server so it flips to "paid" on
+  // its own after the customer pays in another tab/app.
+  const serverStatus = data?.status;
+  useEffect(() => {
+    if (serverStatus !== "pending_payment") return;
+    const t = setInterval(() => { refresh(false); }, 15000);
+    return () => clearInterval(t);
+  }, [serverStatus, refresh]);
 
   useEffect(() => {
     if (isExpired) return;
@@ -128,7 +171,9 @@ export default function BillingPayPage() {
     });
   }
 
-  const isPaid = data.status === "completed" || data.status === "processing_domain";
+  const payState = resolvePayState(data.status, isExpired);
+  const isPaid = payState === "paid" || payState === "paid_manual";
+  const isClosed = payState === "expired" || payState === "cancelled";
 
   return (
     <div className="max-w-2xl mx-auto mt-8 px-4 space-y-6">
@@ -137,24 +182,36 @@ export default function BillingPayPage() {
         <Link to="/billing" className="text-xs font-semibold text-gray-500 hover:text-gray-900">← Kembali ke Billing</Link>
       </div>
 
-      {isExpired ? (
-        <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-red-900 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <AlertCircle className="w-5 h-5 text-red-600 shrink-0" />
-            <div>
-              <p className="text-xs font-bold text-red-900 uppercase tracking-wider">Batas Waktu Pembayaran Habis</p>
-              <p className="text-[10px] text-red-700">Transaksi ini telah dibatalkan karena melewati batas waktu.</p>
-            </div>
-          </div>
-          <span className="text-xs font-mono font-bold bg-red-200 text-red-900 px-2 py-1 rounded">EXPIRED</span>
-        </div>
-      ) : isPaid ? (
+      {isPaid ? (
         <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 flex items-center gap-2.5">
           <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
           <div>
             <p className="text-xs font-bold text-emerald-900 uppercase tracking-wider">Pembayaran Berhasil</p>
-            <p className="text-[10px] text-emerald-700">Domain Anda sedang diproses.</p>
+            <p className="text-[10px] text-emerald-700">
+              {payState === "paid_manual"
+                ? "Pembayaran diterima. Pemrosesan domain memerlukan pengecekan tim kami — tidak perlu membayar ulang."
+                : data.status === "completed" ? "Pesanan Anda sudah selesai diproses." : "Domain Anda sedang diproses."}
+            </p>
           </div>
+        </div>
+      ) : isClosed ? (
+        <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-red-900 flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <AlertCircle className="w-5 h-5 text-red-600 shrink-0" />
+            <div>
+              <p className="text-xs font-bold text-red-900 uppercase tracking-wider">
+                {payState === "cancelled" ? "Transaksi Dibatalkan" : "Batas Waktu Pembayaran Habis"}
+              </p>
+              <p className="text-[10px] text-red-700">
+                {payState === "cancelled"
+                  ? "Pembayaran untuk tagihan ini dibatalkan atau gagal."
+                  : "Tagihan ini sudah melewati batas waktu pembayaran."}
+              </p>
+            </div>
+          </div>
+          <span className="text-xs font-mono font-bold bg-red-200 text-red-900 px-2 py-1 rounded">
+            {payState === "cancelled" ? "BATAL" : "EXPIRED"}
+          </span>
         </div>
       ) : (
         <div className="flex items-center justify-between p-3 bg-amber-50 border border-amber-200 rounded-xl">
@@ -196,13 +253,13 @@ export default function BillingPayPage() {
               </div>
               <div className="flex justify-between items-center text-xs">
                 <span className="text-gray-500">Status</span>
-                {isExpired ? (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-800 border border-red-200">
-                    <AlertCircle className="w-3 h-3 text-red-600" /> Transaksi Dibatalkan
-                  </span>
-                ) : isPaid ? (
+                {isPaid ? (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
                     <CheckCircle2 className="w-3 h-3 text-emerald-600" /> PAID
+                  </span>
+                ) : isClosed ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-800 border border-red-200">
+                    <AlertCircle className="w-3 h-3 text-red-600" /> {payState === "cancelled" ? "Transaksi Dibatalkan" : "Kedaluwarsa"}
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
@@ -229,7 +286,7 @@ export default function BillingPayPage() {
             </div>
           </div>
 
-          {data.gateway === "duitku" && !isExpired && !isPaid && (
+          {data.gateway === "duitku" && payState === "pending" && (
             <div className="border border-gray-200 rounded-xl overflow-hidden">
               <div className="p-3 bg-gray-50 border-b border-gray-100 flex items-center justify-between">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-gray-500">
@@ -285,7 +342,7 @@ export default function BillingPayPage() {
             </div>
           )}
 
-          {!isExpired && !isPaid && data.paymentLinkUrl && (
+          {payState === "pending" && data.paymentLinkUrl && (
             <div className="space-y-2">
               <a
                 href={data.paymentLinkUrl}
@@ -350,12 +407,14 @@ export default function BillingPayPage() {
               <button onClick={() => setQrModalOpen(false)} className="text-gray-400 hover:text-gray-700 text-lg leading-none">×</button>
             </div>
             <div className="p-4">
-              <div className="bg-white border border-gray-200 rounded-xl p-3 flex items-center justify-center">
-                <img
-                  src={`https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(data.qrString)}`}
-                  alt="QRIS"
-                  className="w-[220px] h-[220px]"
-                />
+              <div className="bg-white border border-gray-200 rounded-xl p-3 flex items-center justify-center min-h-[244px]">
+                {qrError ? (
+                  <p className="text-xs text-red-700 text-center">QR gagal dibuat. Gunakan nomor VA atau halaman pembayaran Duitku.</p>
+                ) : qrDataUrl ? (
+                  <img src={qrDataUrl} alt="QRIS" className="w-[220px] h-[220px]" />
+                ) : (
+                  <LoadingSpinner />
+                )}
               </div>
               <p className="text-[10px] text-gray-500 text-center mt-2.5">
                 Buka e-wallet / m-banking → Scan QRIS → selesaikan pembayaran

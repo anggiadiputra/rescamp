@@ -9,6 +9,7 @@ import { Modal } from "../components/ui";
 import { useSettings } from "../contexts/SettingsContext";
 import { useAuth } from "../contexts/AuthContext";
 import { Navbar } from "../components/layout/Navbar";
+import { formatRupiah } from "../lib/money";
 
 const POPULAR_DOMAINS = [
   { tld: ".COM", price: "Rp 180.000", renew: "Rp 209.000", badge: "Populer", privacy: true },
@@ -77,11 +78,7 @@ const FEATURES_ITEMS = [
 ];
 
 function fmtPrice(amount: any, currency: string = "IDR"): string {
-  if (!amount) return "-";
-  const num = Number(amount);
-  if (isNaN(num)) return "-";
-  const actual = num < 1000 ? num * 1000 : num;
-  return `${currency} ${Math.round(actual).toLocaleString("id-ID")}`;
+  return formatRupiah(amount, currency, "-");
 }
 
 export default function LandingPage() {
@@ -107,13 +104,9 @@ export default function LandingPage() {
             const key = tld.replace(/^\./, "").toLowerCase();
             const info = data[key];
             if (info) {
-              const priceNum = Number(info.price_new || info.price_register || 0);
-              const actualPrice = priceNum < 1000 ? priceNum * 1000 : priceNum;
-              const formattedPrice = `Rp ${Math.round(actualPrice).toLocaleString("id-ID")}`;
-
-              const renewNum = Number(info.price_renew || priceNum);
-              const actualRenewPrice = renewNum < 1000 ? renewNum * 1000 : renewNum;
-              const formattedRenew = `Rp ${Math.round(actualRenewPrice).toLocaleString("id-ID")}`;
+              const newPrice = info.price_new || info.price_register;
+              const formattedPrice = formatRupiah(newPrice, "Rp", "Cek Harga");
+              const formattedRenew = formatRupiah(info.price_renew || newPrice, "Rp", "Cek Harga");
 
               const defaultItem = POPULAR_DOMAINS.find(d => d.tld === tld);
               return {
@@ -262,13 +255,10 @@ export default function LandingPage() {
 
                     const rawPrice = res.price || liveInfo?.price_new || liveInfo?.price_register || null;
                     const priceNum = rawPrice ? Number(rawPrice) : 0;
-                    const actualPrice = priceNum > 0 ? (priceNum < 1000 ? priceNum * 1000 : priceNum) : 0;
-                    const formattedPrice = actualPrice > 0 ? `Rp ${Math.round(actualPrice).toLocaleString("id-ID")}` : "Cek Harga";
+                    const formattedPrice = formatRupiah(priceNum, "Rp", "Cek Harga");
 
                     const rawTransfer = res.transfer_price || res.renew_price || liveInfo?.price_transfer || liveInfo?.price_renew || liveInfo?.price_new || null;
-                    const transferNum = rawTransfer ? Number(rawTransfer) : 0;
-                    const actualTransferPrice = transferNum > 0 ? (transferNum < 1000 ? transferNum * 1000 : transferNum) : 0;
-                    const formattedTransferPrice = actualTransferPrice > 0 ? `Rp ${Math.round(actualTransferPrice).toLocaleString("id-ID")}` : "Cek Harga";
+                    const formattedTransferPrice = formatRupiah(rawTransfer, "Rp", "Cek Harga");
 
                     return (
                       <div key={idx} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">

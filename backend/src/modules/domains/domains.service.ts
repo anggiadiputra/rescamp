@@ -1,6 +1,6 @@
 import { db } from "../../db";
 import { domains, users, customers, transactions } from "../../db/schema";
-import { eq, and, like, inArray, or, sql, ne } from "drizzle-orm";
+import { eq, and, like, inArray, notInArray, or, sql, ne } from "drizzle-orm";
 import { LiquidClient, formatCustomerPrices } from "../../lib/liquid";
 import { AppError } from "../../lib/error";
 import { resolveResellerCreds } from "../../lib/reseller-creds";
@@ -518,6 +518,36 @@ export async function getSuggestions(user: { id?: number; resellerId: string | n
   return liquid.getDomainSuggestions(keyword, tld);
 }
 
+/**
+ * Resolve the customer price list entry for a TLD, for CHARGING purposes.
+ * Never falls back to a made-up price: if prices cannot be loaded, or the TLD
+ * (or the requested option) has no price, the order is refused. A hardcoded
+ * default under-charges expensive TLDs while the real wholesale cost is
+ * debited from the reseller balance on fulfilment (invoice_option=no_invoice).
+ */
+async function getChargeablePriceInfo(liquid: { getCustomerPrices(): Promise<any> }, tld: string): Promise<any> {
+  let prices: Record<string, any>;
+  try {
+    prices = formatCustomerPrices(await liquid.getCustomerPrices());
+  } catch (e: any) {
+    console.error(`[pricing] customer price list unavailable for .${tld}:`, e?.message || e);
+    throw new AppError("Harga domain sedang tidak dapat dimuat. Silakan coba lagi dalam beberapa saat.", 503);
+  }
+  const pInfo = prices[tld];
+  if (!pInfo) {
+    throw new AppError(`Harga untuk ekstensi .${tld} tidak tersedia. Hubungi admin.`, 422);
+  }
+  return pInfo;
+}
+
+function requirePrice(value: unknown, label: string, tld: string): number {
+  const p = Number(value);
+  if (!Number.isFinite(p) || p <= 0) {
+    throw new AppError(`Harga ${label} untuk ekstensi .${tld} tidak tersedia. Hubungi admin.`, 422);
+  }
+  return p < 1000 ? p * 1000 : p;
+}
+
 export async function orderRegisterDomain(
   user: { id: number; resellerId: string | null; apiKey: string | null },
   data: { domain_name: string; tld: string; years: number; customer_id?: number; nameservers?: string[]; auto_renew?: boolean; privacy_protection?: boolean }
@@ -570,35 +600,13 @@ export async function orderRegisterDomain(
   
   const years = data.years || 1;
   const tldKey = parsed.tld;
-  let unitPrice = 150000;
-  let privacyPrice = 70000;
-  let totalAmount = 0;
-
-  try {
-    const rawCustPrices = await liquid.getCustomerPrices();
-    const prices = formatCustomerPrices(rawCustPrices);
-    const pInfo = prices[tldKey];
-
-    if (pInfo && pInfo.create_years && pInfo.create_years[years]) {
-      totalAmount = pInfo.create_years[years];
-    } else if (pInfo && (pInfo.price_new || pInfo.price_register)) {
-      const p = Number(pInfo.price_new || pInfo.price_register);
-      unitPrice = p < 1000 ? p * 1000 : p;
-      totalAmount = unitPrice * years;
-    } else {
-      totalAmount = unitPrice * years;
-    }
-
-    if (pInfo && pInfo.privacy_protect) {
-      const pp = Number(pInfo.privacy_protect);
-      privacyPrice = pp < 1000 ? pp * 1000 : pp;
-    }
-  } catch (e) {
-    totalAmount = unitPrice * years;
-  }
+  const pInfo = await getChargeablePriceInfo(liquid, tldKey);
+  let totalAmount = pInfo.create_years && pInfo.create_years[years]
+    ? requirePrice(pInfo.create_years[years], "registrasi", tldKey)
+    : requirePrice(pInfo.price_new || pInfo.price_register, "registrasi", tldKey) * years;
 
   if (data.privacy_protection && !tldKey.endsWith("id")) {
-    totalAmount += privacyPrice * years;
+    totalAmount += requirePrice(pInfo.privacy_protect, "WHOIS privacy", tldKey) * years;
   }
 
   return createDomainOrderPayment({
@@ -625,33 +633,43 @@ export async function orderTransferDomain(
   if (!parsed) {
     throw new AppError("Nama domain tidak valid. Masukkan nama domain lengkap, misal: bisnisku.com", 422);
   }
-  data = { ...data, domain_name: parsed.fqdn };
-  const liquid = await getLiquidRequired(user);
+  const authCode = typeof data.auth_code === "string" ? data.auth_code.trim() : "";
+  data = { ...data, domain_name: parsed.fqdn, auth_code: authCode };
   const tld = parsed.tld;
+
+  // A domain still managed in this system (any owner) must not be "transferred
+  // in" again: fulfilment would re-point the local row to the orderer and hand
+  // them DNS/NS/auth-code control before the transfer ever completes. Only rows
+  // that already left the system (cancelled / transferred away) may re-enter.
+  const [existingDomain] = await db
+    .select({ id: domains.id })
+    .from(domains)
+    .where(and(
+      eq(domains.domainName, parsed.fqdn),
+      notInArray(domains.status, ["cancelled", "transferred"]),
+    ))
+    .limit(1);
+  if (existingDomain) {
+    throw new AppError(`Domain ${parsed.fqdn} sudah dikelola di sistem ini dan tidak dapat ditransfer masuk.`, 409);
+  }
 
   // Validate the EPP auth code BEFORE creating a payment link, so a customer
   // never pays for a transfer that will fail because the code is wrong.
-  if (data.auth_code && data.auth_code.trim()) {
-    try {
-      await liquid.checkTransferValidity(data.domain_name, data.auth_code.trim());
-    } catch (e: any) {
-      throw new AppError(
-        `Kode otorisasi (EPP/Auth Code) untuk ${data.domain_name} tidak valid. Periksa kembali kode dari registrar saat ini.`,
-        400,
-      );
-    }
+  if (!authCode) {
+    throw new AppError("Kode otorisasi (EPP/Auth Code) wajib diisi untuk transfer domain.", 422);
+  }
+  const liquid = await getLiquidRequired(user);
+  try {
+    await liquid.checkTransferValidity(data.domain_name, authCode);
+  } catch (e: any) {
+    throw new AppError(
+      `Kode otorisasi (EPP/Auth Code) untuk ${data.domain_name} tidak valid. Periksa kembali kode dari registrar saat ini.`,
+      400,
+    );
   }
 
-  let unitPrice = 150000;
-  try {
-    const rawCustPrices = await liquid.getCustomerPrices();
-    const prices = formatCustomerPrices(rawCustPrices);
-    const pInfo = prices[tld];
-    if (pInfo && (pInfo.price_transfer || pInfo.price_renew)) {
-      const p = Number(pInfo.price_transfer || pInfo.price_renew);
-      unitPrice = p < 1000 ? p * 1000 : p;
-    }
-  } catch (e) {}
+  const pInfo = await getChargeablePriceInfo(liquid, tld);
+  const unitPrice = requirePrice(pInfo.price_transfer || pInfo.price_renew, "transfer", tld);
 
   return createDomainOrderPayment({
     userId: user.id,
@@ -673,31 +691,19 @@ export async function orderRenewDomain(
   userParam: any,
   domainId: string | number,
   years: number,
-  options?: { purchasePrivacyProtection?: boolean }
+  options?: { purchasePrivacyProtection?: boolean; gateway?: "sumopod" | "duitku"; payment_method?: string }
 ) {
   const domain = await getDomain(userParam, domainId);
   const liquid = await getLiquidRequired(user);
   const tldKey = domain.tld.toLowerCase();
   const includePrivacy = Boolean(options?.purchasePrivacyProtection) && !tldKey.endsWith("id");
 
-  let unitPrice = 150000;
-  let privacyPrice = 70000;
-  try {
-    const rawCustPrices = await liquid.getCustomerPrices();
-    const prices = formatCustomerPrices(rawCustPrices);
-    const pInfo = prices[tldKey];
-    if (pInfo && pInfo.price_renew) {
-      const p = Number(pInfo.price_renew);
-      unitPrice = p < 1000 ? p * 1000 : p;
-    }
-    if (pInfo && pInfo.privacy_protect) {
-      const pp = Number(pInfo.privacy_protect);
-      privacyPrice = pp < 1000 ? pp * 1000 : pp;
-    }
-  } catch (e) {}
-
+  const pInfo = await getChargeablePriceInfo(liquid, tldKey);
+  const unitPrice = requirePrice(pInfo.price_renew, "perpanjangan", tldKey);
   const domainTotal = unitPrice * (years || 1);
-  const privacyTotal = includePrivacy ? privacyPrice * (years || 1) : 0;
+  const privacyTotal = includePrivacy
+    ? requirePrice(pInfo.privacy_protect, "WHOIS privacy", tldKey) * (years || 1)
+    : 0;
   const totalAmount = domainTotal + privacyTotal;
 
   return createDomainOrderPayment({
@@ -710,8 +716,8 @@ export async function orderRenewDomain(
     customerId: domain.customerId || undefined,
     privacyProtection: includePrivacy,
     amount: totalAmount,
-    gateway: (options as any)?.gateway,
-    paymentMethod: (options as any)?.payment_method,
+    gateway: options?.gateway,
+    paymentMethod: options?.payment_method,
   });
 }
 
@@ -733,16 +739,8 @@ export async function orderBuyPrivacy(
 
   const liquid = await getLiquidRequired(user);
 
-  let privacyPrice = 70000;
-  try {
-    const rawCustPrices = await liquid.getCustomerPrices();
-    const prices = formatCustomerPrices(rawCustPrices);
-    const pInfo = prices[tldKey];
-    if (pInfo && pInfo.privacy_protect) {
-      const pp = Number(pInfo.privacy_protect);
-      privacyPrice = pp < 1000 ? pp * 1000 : pp;
-    }
-  } catch (e) {}
+  const pInfo = await getChargeablePriceInfo(liquid, tldKey);
+  const privacyPrice = requirePrice(pInfo.privacy_protect, "WHOIS privacy", tldKey);
 
   return createDomainOrderPayment({
     userId: user.id,
@@ -858,7 +856,19 @@ export async function listDomains(
 }
 
 export async function getDomain(userParam: any, lookup: string | number) {
-  const user = typeof userParam === "object" ? userParam : { id: Number(userParam), role: "reseller", email: "" };
+  // Fail closed: a bare user id used to be treated as role "reseller", which
+  // widened the tenant scope and skipped the customer-only live-fallback
+  // ownership check (V2-01/H11). Load the real principal instead.
+  let user: any = userParam;
+  if (typeof userParam !== "object" || userParam === null) {
+    const [row] = await db
+      .select({ id: users.id, role: users.role, email: users.email })
+      .from(users)
+      .where(eq(users.id, Number(userParam)))
+      .limit(1);
+    if (!row) throw new AppError("Domain not found", 404);
+    user = row;
+  }
   const userId = user.id;
   const userRole = user.role || "reseller";
 

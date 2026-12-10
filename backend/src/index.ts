@@ -11,7 +11,7 @@ import { paymentRoutes } from "./modules/payments/payments.route";
 import { settingsRoutes } from "./modules/settings/settings.route";
 import { sweepExpiredTransactions, sweepActionRequiredRetries, recoverStuckProcessingDomains } from "./modules/billing/billing.service";
 import { sweepStuckPaidOrders, sweepUnresolvedRejectedPayments } from "./lib/payment-observability";
-import { ensureDatabaseSchema } from "./db";
+import { ensureDatabaseSchema, withMutexLock } from "./db";
 import { AppError } from "./lib/error";
 import { securityHeaders } from "./lib/security-headers";
 import { assertSafeCorsConfig, isOriginAllowed, parseAllowedOrigins } from "./lib/cors-policy";
@@ -113,24 +113,51 @@ const app = new Elysia()
       .use(settingsRoutes)
   );
 
-// Background sweeper: expire pending_payment + retry action_required every 15 minutes
+// Background sweeper: expire pending_payment + retry action_required every 15 minutes.
+// The payment sweepers mutate the same rows (processing_domain ↔
+// action_required ↔ retries), so they run ONE AFTER ANOTHER, never overlap
+// with a previous run that is still busy, and hold a MySQL advisory lock so a
+// second instance skips instead of retrying the same orders concurrently.
 let sweepTimer: any = null;
+let sweepRunning = false;
+async function runPaymentSweepers(label: string) {
+  if (sweepRunning) {
+    console.warn(`[sweeper] ${label} skipped: previous run still in progress`);
+    return;
+  }
+  sweepRunning = true;
+  try {
+    await withMutexLock("sweeper:payments", async () => {
+      const steps: Array<[string, () => Promise<unknown>]> = [
+        ["expire", () => sweepExpiredTransactions()],
+        ["processing_domain recovery", () => recoverStuckProcessingDomains()],
+        ["action_required", () => sweepActionRequiredRetries()],
+        ["stuck-paid", () => sweepStuckPaidOrders()],
+        ["rejected-payment", () => sweepUnresolvedRejectedPayments()],
+      ];
+      for (const [name, step] of steps) {
+        try {
+          await step();
+        } catch (e) {
+          console.warn(`[sweeper] ${label} ${name} failed:`, e);
+        }
+      }
+    }, 0);
+  } catch (e: any) {
+    if (e instanceof AppError && e.statusCode === 409) {
+      console.warn(`[sweeper] ${label} skipped: another instance holds the sweeper lock`);
+    } else {
+      console.warn(`[sweeper] ${label} failed:`, e);
+    }
+  } finally {
+    sweepRunning = false;
+  }
+}
+
 function startAutoExpireSweeper() {
   if (sweepTimer) return;
-  sweepExpiredTransactions().catch((e) => console.warn("[sweeper] initial run failed:", e));
-  sweepActionRequiredRetries().catch((e) => console.warn("[sweeper] initial action_required run failed:", e));
-  recoverStuckProcessingDomains().catch((e) => console.warn("[sweeper] initial processing_domain recovery failed:", e));
-  // Safety net for paid-but-unprocessed orders: the provider ACKs with 200 and
-  // never retries, so nothing else in the system notices a stuck payment.
-  sweepStuckPaidOrders().catch((e) => console.warn("[sweeper] initial stuck-paid sweep failed:", e));
-  sweepUnresolvedRejectedPayments().catch((e) => console.warn("[sweeper] initial rejected-payment sweep failed:", e));
-  sweepTimer = setInterval(() => {
-    sweepExpiredTransactions().catch((e) => console.warn("[sweeper] run failed:", e));
-    sweepActionRequiredRetries().catch((e) => console.warn("[sweeper] action_required run failed:", e));
-    recoverStuckProcessingDomains().catch((e) => console.warn("[sweeper] processing_domain recovery failed:", e));
-    sweepStuckPaidOrders().catch((e) => console.warn("[sweeper] stuck-paid sweep failed:", e));
-    sweepUnresolvedRejectedPayments().catch((e) => console.warn("[sweeper] rejected-payment sweep failed:", e));
-  }, 15 * 60 * 1000);
+  runPaymentSweepers("initial run");
+  sweepTimer = setInterval(() => runPaymentSweepers("scheduled run"), 15 * 60 * 1000);
 }
 
 async function bootstrap() {

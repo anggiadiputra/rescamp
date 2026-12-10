@@ -809,14 +809,17 @@ export function Pagination({
 
 export function ConfirmDialog({ open, title, message, onConfirm, onClose, loading }: { open: boolean; title: string; message: string; onConfirm: () => void; onClose: () => void; loading?: boolean }) {
   if (!open) return null;
+  // While the action runs, the dialog can't be dismissed (backdrop/Cancel):
+  // closing mid-request hid the outcome and invited a second submit.
+  const safeClose = () => { if (!loading) onClose(); };
   return (
-    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 z-50" onClick={onClose}>
-      <div className="bg-white rounded-2xl border border-gray-200 shadow-xl max-w-sm w-full overflow-hidden" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 z-50" onClick={safeClose}>
+      <div role="alertdialog" aria-modal="true" aria-label={title} className="bg-white rounded-2xl border border-gray-200 shadow-xl max-w-sm w-full overflow-hidden" onClick={(e) => e.stopPropagation()}>
         <div className="p-6 text-center">
           <h3 className="text-sm font-bold text-gray-900 mb-2">{title}</h3>
           <p className="text-xs text-gray-500">{message}</p>
           <div className="flex justify-center gap-2 mt-4">
-            <Button variant="secondary" onClick={onClose}>Cancel</Button>
+            <Button variant="secondary" onClick={safeClose} disabled={loading}>Cancel</Button>
             <Button variant="danger" onClick={onConfirm} disabled={loading}>{loading ? "..." : "Confirm"}</Button>
           </div>
         </div>

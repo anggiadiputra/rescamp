@@ -1,5 +1,5 @@
 import { lazy, Suspense } from "react";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
 import { SettingsProvider } from "./contexts/SettingsContext";
 import { DataCacheProvider } from "./contexts/DataCacheContext";
@@ -7,6 +7,11 @@ import { DashboardLayout } from "./components/layout/DashboardLayout";
 import { PublicLayout } from "./components/layout/PublicLayout";
 import AppSkeleton from "./components/ui/AppSkeleton";
 import { hasOperatorCapabilities } from "./lib/types";
+import { loginPathFor } from "./lib/redirect";
+// Eager on purpose: "/" is prerendered into index.html. As a lazy chunk the
+// Suspense fallback (AppSkeleton) replaced that markup until the chunk loaded,
+// so every visit flashed landing → skeleton → landing (CLS/LCP hit).
+import LandingPage from "./pages/LandingPage";
 
 const LoginPage = lazy(() => import("./pages/LoginPage"));
 const RegisterPage = lazy(() => import("./pages/RegisterPage"));
@@ -27,7 +32,6 @@ const SettingsPage = lazy(() => import("./pages/SettingsPage"));
 const PaymentMonitoringPage = lazy(() => import("./pages/PaymentMonitoringPage"));
 const ProfilePage = lazy(() => import("./pages/ProfilePage"));
 const CompleteProfilePage = lazy(() => import("./pages/CompleteProfilePage"));
-const LandingPage = lazy(() => import("./pages/LandingPage"));
 const VerifyPage = lazy(() => import("./pages/VerifyPage"));
 
 function PageLoader() {
@@ -39,8 +43,9 @@ function PageLoader() {
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
+  const location = useLocation();
   if (loading) return <PageLoader />;
-  if (!user) return <Navigate to="/login" replace />;
+  if (!user) return <Navigate to={loginPathFor(location.pathname + location.search)} replace />;
   if (user.role === "customer" && !user.hasProfile) return <Navigate to="/complete-profile" replace />;
   return <DashboardLayout>{children}</DashboardLayout>;
 }
@@ -49,8 +54,9 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 // admin (the platform operator); the legacy third role no longer exists.
 function OperatorRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
+  const location = useLocation();
   if (loading) return <PageLoader />;
-  if (!user) return <Navigate to="/login" replace />;
+  if (!user) return <Navigate to={loginPathFor(location.pathname + location.search)} replace />;
   if (user.role === "customer" && !user.hasProfile) return <Navigate to="/complete-profile" replace />;
   if (!hasOperatorCapabilities(user.role)) return <Navigate to="/dashboard" replace />;
   return <DashboardLayout>{children}</DashboardLayout>;

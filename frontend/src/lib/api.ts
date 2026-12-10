@@ -1,3 +1,5 @@
+import { loginPathFor } from "./redirect";
+
 const API_BASE = import.meta.env.VITE_API_BASE || (typeof window !== "undefined" && window.location.hostname.includes("dash.ekstensi.id") ? "https://api.ekstensi.id/api" : "/api");
 
 function headers(): Record<string, string> {
@@ -8,20 +10,38 @@ export interface RequestOptions {
   signal?: AbortSignal;
 }
 
-const PUBLIC_PATHS = [
-  "/",
-  "/login",
-  "/register",
-  "/forgot-password",
-  "/reset-password",
-  "/prices",
-  "/verify",
-];
+/** Error carrying the HTTP status and body, so pages can tell 401/403/404/409 apart. */
+export class ApiError extends Error {
+  status: number;
+  body: any;
+  constructor(message: string, status: number, body: any) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.body = body;
+  }
+}
+
+// Pages reachable WITHOUT a session (must mirror the public routes in App.tsx).
+// /prices and /billing/pay/* are ProtectedRoute pages, so a 401 there must
+// send the user to login instead of rendering "Invoice Tidak Ditemukan".
+const PUBLIC_PATHS = ["/", "/login", "/register", "/forgot-password", "/reset-password"];
 
 function isPublicPath(pathname: string): boolean {
-  if (PUBLIC_PATHS.includes(pathname)) return true;
-  if (pathname.startsWith("/billing/pay") || pathname.startsWith("/verify")) return true;
-  return false;
+  return PUBLIC_PATHS.includes(pathname) || pathname.startsWith("/verify");
+}
+
+// Auth endpoints where 401 is an expected answer (session probe, login/OTP,
+// registration, password reset), not an expired session. Other /auth/* calls
+// (e.g. PUT /auth/profile) DO mean the session is gone.
+const AUTH_FLOW_ENDPOINTS = [
+  "/auth/session", "/auth/me", "/auth/logout",
+  "/auth/send-otp", "/auth/verify-otp", "/auth/send-register-otp", "/auth/register",
+  "/auth/check-whatsapp", "/auth/forgot-password", "/auth/reset-password",
+];
+function isAuthFlowEndpoint(path: string): boolean {
+  const bare = path.split("?")[0];
+  return AUTH_FLOW_ENDPOINTS.includes(bare);
 }
 
 let isRedirectingToLogin = false;
@@ -39,13 +59,14 @@ async function request<T>(method: string, path: string, body?: unknown, options?
   const json = await res.json().catch(() => ({}));
 
   if (!res.ok) {
-    if (res.status === 401 && path !== "/auth/me" && !path.startsWith("/auth/")) {
+    if (res.status === 401 && !isAuthFlowEndpoint(path)) {
       if (!isRedirectingToLogin && typeof window !== "undefined" && !isPublicPath(window.location.pathname)) {
         isRedirectingToLogin = true;
-        window.location.href = "/login";
+        // Come back to the same page after logging in again.
+        window.location.href = loginPathFor(window.location.pathname + window.location.search);
       }
     }
-    throw new Error(json.error || json.message || "Request failed");
+    throw new ApiError(json.error || json.message || `Request failed (HTTP ${res.status})`, res.status, json);
   }
 
   // If response has meta (paginated), return the full wrapper

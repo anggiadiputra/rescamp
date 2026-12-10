@@ -17,6 +17,9 @@ interface RateLimitStore {
 const stores = new Set<Map<string, RateLimitStore>>();
 
 interface RateLimitOptions {
+  /** Unique per limiter: namespaces the Redis counter so limiters don't share
+   *  one `rl:<ip>` budget (the OTP limit of 5 used to be eaten by any 5 requests). */
+  name: string;
   maxRequests: number;
   windowMs: number;
 }
@@ -24,7 +27,8 @@ interface RateLimitOptions {
 const RATE_PREFIX = "rl:";
 
 export function createRateLimiter(options: RateLimitOptions) {
-  const { maxRequests, windowMs } = options;
+  const { name, maxRequests, windowMs } = options;
+  const keyPrefix = `${RATE_PREFIX}${name}:`;
   const store = new Map<string, RateLimitStore>();
   stores.add(store);
   const windowSec = Math.max(1, Math.ceil(windowMs / 1000));
@@ -35,7 +39,7 @@ export function createRateLimiter(options: RateLimitOptions) {
      * available, else the local token bucket. Returns true if allowed.
      */
     async isAllowed(key: string): Promise<boolean> {
-      const count = await incrWithExpiry(`${RATE_PREFIX}${key}`, windowSec);
+      const count = await incrWithExpiry(`${keyPrefix}${key}`, windowSec);
       if (count !== null) {
         // Fixed-window: the Nth request within the window is allowed iff N <= max.
         return count <= maxRequests;
@@ -84,7 +88,7 @@ export function createRateLimiter(options: RateLimitOptions) {
       const redis = getRedis();
       if (redis) {
         try {
-          await redis.del(`${RATE_PREFIX}${key}`);
+          await redis.del(`${keyPrefix}${key}`);
         } catch {}
       }
       store.delete(key);
@@ -96,36 +100,43 @@ export function createRateLimiter(options: RateLimitOptions) {
  * Pre-configured rate limiters for auth endpoints
  */
 export const authRateLimiter = createRateLimiter({
+  name: "auth",
   maxRequests: 10,
   windowMs: 60 * 1000, // 10 requests per minute
 });
 
 export const otpRateLimiter = createRateLimiter({
+  name: "otp",
   maxRequests: 5,
   windowMs: 60 * 1000, // 5 requests per minute (stricter for OTP)
 });
 
 export const domainCheckRateLimiter = createRateLimiter({
+  name: "domain-check",
   maxRequests: 30,
   windowMs: 60 * 1000, // 30 requests per minute for domain availability/WHOIS check
 });
 
 export const paymentStatusRateLimiter = createRateLimiter({
+  name: "payment-status",
   maxRequests: 60,
   windowMs: 60 * 1000, // 60 requests per minute for status polling
 });
 
 export const webhookRateLimiter = createRateLimiter({
+  name: "webhook",
   maxRequests: 100,
   windowMs: 60 * 1000, // 100 requests per minute for webhooks
 });
 
 export const authenticatedRateLimiter = createRateLimiter({
+  name: "authenticated",
   maxRequests: 30,
   windowMs: 60 * 1000, // 30 requests per minute for authenticated endpoints
 });
 
 export const settingsRateLimiter = createRateLimiter({
+  name: "settings",
   maxRequests: 10,
   windowMs: 60 * 1000, // 10 requests per minute for admin settings
 });

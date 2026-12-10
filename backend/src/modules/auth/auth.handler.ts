@@ -74,14 +74,14 @@ export async function login(ctx: any) {
 }
 
 export async function logout(ctx: any) {
-  const userId = Number(ctx.store?.user?.sub);
+  const userId = Number(ctx.authUser?.sub);
   if (userId) await svc.revokeSessions(userId);
   clearAuthCookie(ctx);
   return { success: true, message: "Logged out" };
 }
 
 export async function me(ctx: any) {
-  const result = await svc.me(Number(ctx.store.user?.sub));
+  const result = await svc.me(Number(ctx.authUser?.sub));
   return { data: result };
 }
 
@@ -143,19 +143,19 @@ export async function session(ctx: any) {
 }
 
 export async function getProfile(ctx: any) {
-  const userId = Number(ctx.store.user?.sub);
+  const userId = Number(ctx.authUser?.sub);
   const result = await svc.getProfile(userId);
   return { data: result };
 }
 
 export async function updateProfile(ctx: any) {
-  const userId = Number(ctx.store.user?.sub);
+  const userId = Number(ctx.authUser?.sub);
   const result = await svc.updateProfile(userId, ctx.body);
   return { data: result, message: "Profile updated successfully" };
 }
 
 export async function resellerData(ctx: any) {
-  const userId = Number(ctx.store?.user?.sub);
+  const userId = Number(ctx.authUser?.sub);
   if (!userId || isNaN(userId)) throw new AppError("Unauthorized", 401);
   const result = await svc.getResellerData(userId);
   return { data: result };

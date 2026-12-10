@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Link, useSearchParams, useNavigate } from "react-router-dom";
 import { Card, TableSkeleton, StatCardSkeleton, EmptyState, Modal, Pagination, Button, SearchBar, toast } from "../components/ui";
 import { api } from "../lib/api";
@@ -6,12 +6,11 @@ import { useAuth } from "../contexts/AuthContext";
 import { useSettings } from "../contexts/SettingsContext";
 import { Printer, CheckCircle2, Receipt, AlertTriangle, X, AlertCircle, RefreshCw, ShoppingBag, CreditCard } from "lucide-react";
 import type { Transaction, PaginatedResponse } from "../lib/types";
+import { formatRupiah, toRupiah } from "../lib/money";
 
 function fmtPrice(amount: any, currency: string = "IDR"): string {
-  const num = Number(amount || 0);
-  if (isNaN(num)) return `${currency} 0`;
-  const actual = num < 1000 && currency === "IDR" ? num * 1000 : num;
-  return `${currency} ${Math.round(actual).toLocaleString("id-ID")}`;
+  if (currency !== "IDR") return `${currency} ${Math.round(Number(amount) || 0).toLocaleString("id-ID")}`;
+  return formatRupiah(amount, "IDR", "IDR 0");
 }
 
 function fmtDateTime(d: any): string {
@@ -89,8 +88,7 @@ function getTxnInfo(t: any) {
     if (match) domainName = match[1];
   }
 
-  const amtNum = Number(t.amount || 0);
-  const actualAmt = amtNum < 1000 ? amtNum * 1000 : amtNum;
+  const actualAmt = toRupiah(t.amount) ?? 0;
   if (!fee && actualAmt > 0) {
     fee = Math.round(actualAmt * 0.007 + 300);
   }
@@ -162,15 +160,16 @@ function renderStatusBadge(t: Transaction) {
 export default function BillingPage() {
   const { user } = useAuth();
   const { settings } = useSettings();
-  const taxEnabled = settings?.tax_enabled === "true" || settings?.tax_enabled === true;
-  const taxRate = parseFloat(String(settings?.tax_rate || "0")) || 0;
-  const taxLabel = String(settings?.tax_label || "PPN");
   const isCustomer = user?.role === "customer";
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const returnStatus = searchParams.get("status");
   const returnOrderId = searchParams.get("order_id");
+  // The gateway's ?status=success redirect is NOT proof of payment (it can
+  // arrive before the webhook, for an unpaid VA, or be typed by hand). The
+  // banner reflects what the server says about the order.
+  const [returnCheck, setReturnCheck] = useState<{ state: "checking" | "paid" | "pending" | "failed" | "unknown"; orderId: string } | null>(null);
 
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [balance, setBalance] = useState({ balance: "0.00", currency: "IDR" });
@@ -179,6 +178,15 @@ export default function BillingPage() {
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const [search, setSearch] = useState("");
+  // Debounced copy drives the request: typing used to fire one request per
+  // keystroke, and a slower older response could overwrite a newer one.
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search), 300);
+    return () => clearTimeout(t);
+  }, [search]);
+  const fetchSeq = useRef(0);
+  const [txError, setTxError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState("");
   const [billingSyncing, setBillingSyncing] = useState(false);
   const perPage = 10;
@@ -198,44 +206,82 @@ export default function BillingPage() {
     let url: string;
     if (isWholesale) {
       if (statusFilter) params.set("status", statusFilter);
-      if (search.trim()) params.set("search", search.trim());
+      if (debouncedSearch.trim()) params.set("search", debouncedSearch.trim());
       url = `/billing/transactions/remote?${params}`;
     } else {
       if (statusFilter) params.set("status", statusFilter);
       if (!isCustomer) params.set("category", categoryTab);
-      if (search.trim()) params.set("search", search.trim());
+      if (debouncedSearch.trim()) params.set("search", debouncedSearch.trim());
       url = `/billing/transactions?${params}`;
     }
 
+    const seq = ++fetchSeq.current;
+    // A failed request must not look like "no transactions" / "saldo 0".
     const promises: Promise<any>[] = [
-      api.get<PaginatedResponse<Transaction>>(url).catch(() => ({ data: [], meta: { total: 0 } })),
+      api.get<PaginatedResponse<Transaction>>(url).then((v) => ({ ok: true, v }), (e) => ({ ok: false, e })),
     ];
 
     if (!isCustomer) {
-      promises.push(api.get<any>("/billing/balance").catch(() => ({ balance: "0.00", currency: "IDR" })));
+      promises.push(api.get<any>("/billing/balance").then((v) => ({ ok: true, v }), () => ({ ok: false })));
     }
 
     Promise.all(promises).then(([txns, bal]) => {
-      setTransactions(txns.data || []);
-      setTotal(txns.meta?.total || 0);
-      if (bal) {
-        const b = typeof bal === "object" ? bal : { balance: String(bal), currency: "IDR" };
+      if (seq !== fetchSeq.current) return; // a newer request superseded this one
+      if (txns.ok) {
+        setTransactions(txns.v?.data || []);
+        setTotal(txns.v?.meta?.total || 0);
+        setTxError(null);
+      } else {
+        setTxError(txns.e?.message || "Gagal memuat transaksi.");
+      }
+      if (bal?.ok && bal.v) {
+        const b = typeof bal.v === "object" ? bal.v : { balance: String(bal.v), currency: "IDR" };
         setBalance(b);
       }
     }).finally(() => {
+      if (seq !== fetchSeq.current) return;
       setTableLoading(false);
       setInitialLoading(false);
     });
-  }, [page, statusFilter, isCustomer, perPage, categoryTab, search]);
+  }, [page, statusFilter, isCustomer, perPage, categoryTab, debouncedSearch]);
 
   useEffect(() => {
-    if (returnOrderId) {
-      api.get(`/payments/status/${returnOrderId}`).catch(() => {}).finally(() => {
-        fetchTxns();
-      });
-    } else {
+    if (!returnOrderId) {
+      setReturnCheck(returnStatus === "success" ? { state: "unknown", orderId: "" } : null);
       fetchTxns();
+      return;
     }
+    let cancelled = false;
+    setReturnCheck({ state: "checking", orderId: returnOrderId });
+    // Load the list right away; the status re-check below can take a while.
+    fetchTxns();
+    (async () => {
+      // The webhook often lands a few seconds after the redirect: re-check briefly.
+      for (let attempt = 0; attempt < 5 && !cancelled; attempt++) {
+        try {
+          const res: any = await api.get(`/payments/status/${encodeURIComponent(returnOrderId)}`);
+          const d = res?.data || res || {};
+          const st = String(d.status || "");
+          const orderId = String(d.orderId || returnOrderId);
+          if (st === "completed" || st === "processing_domain" || st === "action_required") {
+            if (!cancelled) setReturnCheck({ state: "paid", orderId });
+            break;
+          }
+          if (st === "expired" || st === "cancelled" || st === "failed") {
+            if (!cancelled) setReturnCheck({ state: "failed", orderId });
+            break;
+          }
+          if (!cancelled) setReturnCheck({ state: "pending", orderId });
+        } catch {
+          if (!cancelled) setReturnCheck({ state: "unknown", orderId: returnOrderId });
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 3000));
+      }
+      // Refresh once more so the list reflects the confirmed status.
+      if (!cancelled) fetchTxns();
+    })();
+    return () => { cancelled = true; };
   }, [fetchTxns, returnStatus, returnOrderId]);
 
   function clearReturnStatus() {
@@ -297,7 +343,48 @@ export default function BillingPage() {
         )}
       </div>
 
-      {returnStatus === "success" && (
+      {txError && (
+        <div role="alert" className="p-3 rounded-xl border border-red-200 bg-red-50 text-red-900 text-xs flex items-center justify-between gap-3">
+          <span>Gagal memuat transaksi: {txError}. Daftar di bawah mungkin tidak lengkap.</span>
+          <button onClick={() => fetchTxns()} className="font-semibold underline shrink-0">Coba lagi</button>
+        </div>
+      )}
+
+      {returnStatus === "success" && returnCheck && returnCheck.state !== "paid" && (
+        <div className={`p-4 rounded-2xl border text-sm flex items-start justify-between gap-3 ${
+          returnCheck.state === "failed" ? "bg-red-50 border-red-200 text-red-900" : "bg-amber-50 border-amber-200 text-amber-900"
+        }`}>
+          <div className="flex items-start gap-3">
+            {returnCheck.state === "checking"
+              ? <RefreshCw className="w-5 h-5 shrink-0 mt-0.5 animate-spin" />
+              : <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />}
+            <div>
+              <p className="font-bold">
+                {returnCheck.state === "checking" ? "Memeriksa status pembayaran…"
+                  : returnCheck.state === "pending" ? "Pembayaran belum terkonfirmasi"
+                  : returnCheck.state === "failed" ? "Pembayaran tidak berhasil"
+                  : "Status pembayaran belum dapat dipastikan"}
+              </p>
+              <p className="text-xs mt-0.5">
+                {returnCheck.state === "checking" ? "Mohon tunggu sebentar."
+                  : returnCheck.state === "pending" ? "Kami belum menerima konfirmasi dari payment gateway. Status akan diperbarui otomatis setelah pembayaran diterima."
+                  : returnCheck.state === "failed" ? "Tagihan ini kedaluwarsa, dibatalkan, atau gagal dibayar."
+                  : "Cek status tagihan Anda di daftar transaksi di bawah."}
+              </p>
+              {returnCheck.orderId && returnCheck.state !== "checking" && (
+                <Link to={`/billing/pay/${encodeURIComponent(returnCheck.orderId)}`} className="text-xs font-semibold underline mt-1.5 inline-block">
+                  Lihat tagihan {returnCheck.orderId}
+                </Link>
+              )}
+            </div>
+          </div>
+          <button onClick={clearReturnStatus} className="p-1 opacity-70 hover:opacity-100" aria-label="Tutup notifikasi">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {returnStatus === "success" && returnCheck?.state === "paid" && (
         <div className="p-5 bg-emerald-50 border border-emerald-200 rounded-2xl shadow-xs space-y-3 animate-fade-in text-emerald-950">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-start gap-3">
@@ -307,7 +394,7 @@ export default function BillingPage() {
               <div>
                 <h3 className="text-base sm:text-lg font-bold text-emerald-900">Pembayaran Berhasil Dikonfirmasi! 🎉</h3>
                 <p className="text-xs sm:text-sm text-emerald-800 mt-0.5">
-                  Tagihan <strong className="font-semibold">{returnOrderId || "Sumopod"}</strong> telah berhasil dibayar. Domain Anda sedang diproses dan diaktifkan secara otomatis.
+                  Tagihan <strong className="font-semibold">{returnCheck.orderId}</strong> telah berhasil dibayar. Domain Anda sedang diproses dan diaktifkan secara otomatis.
                 </p>
               </div>
             </div>
@@ -568,7 +655,7 @@ export default function BillingPage() {
         )}
       </Card>
 
-      <Modal open={detailOpen} onClose={() => setDetailOpen(false)} title={(detail as any)?.isWholesale || (detail as any)?.invoiceType === "wholesale" ? "Reseller Wholesale Balance Receipt" : "Official Tax Invoice & Receipt"} size="2xl">
+      <Modal open={detailOpen} onClose={() => setDetailOpen(false)} title={(detail as any)?.isWholesale || (detail as any)?.invoiceType === "wholesale" ? "Reseller Wholesale Balance Receipt" : "Invoice & Receipt"} size="2xl">
         {detail && (
           <div className="space-y-6 text-xs text-gray-800 p-2">
             <div className="flex justify-between items-start border-b border-gray-200 pb-4">
@@ -740,30 +827,14 @@ export default function BillingPage() {
                   <span>Subtotal</span>
                   <span className="font-mono font-semibold">{fmtPrice(detail.amount)}</span>
                 </div>
-                {taxEnabled && taxRate > 0 && (() => {
-                  const baseAmt = Number(detail.amount || 0);
-                  const actualAmt = baseAmt < 1000 ? baseAmt * 1000 : baseAmt;
-                  const taxAmt = Math.round(actualAmt * taxRate / 100);
-                  const totalAmt = actualAmt + taxAmt;
-                  return (
-                    <>
-                      <div className="flex justify-between text-gray-600">
-                        <span>{taxLabel} ({taxRate}%)</span>
-                        <span className="font-mono font-semibold">IDR {taxAmt.toLocaleString("id-ID")}</span>
-                      </div>
-                      <div className="pt-2 border-t border-gray-200 flex justify-between font-bold text-sm text-gray-900">
-                        <span>Total Amount</span>
-                        <span className={`font-mono ${isPending(detail) ? "text-amber-600" : "text-emerald-600"}`}>IDR {totalAmt.toLocaleString("id-ID")}</span>
-                      </div>
-                    </>
-                  );
-                })()}
-                {(!taxEnabled || taxRate === 0) && (
-                  <div className="pt-2 border-t border-gray-200 flex justify-between font-bold text-sm text-gray-900">
-                    <span>Total Amount</span>
-                    <span className={`font-mono ${isPending(detail) ? "text-amber-600" : "text-emerald-600"}`}>{fmtPrice(detail.amount)}</span>
-                  </div>
-                )}
+                {/* Tax is NOT computed here: the backend never charges it, so adding
+                    settings.tax_rate on the client printed totals nobody paid (and
+                    re-priced every old invoice when the rate changed). Show tax only
+                    once the server snapshots it per transaction. */}
+                <div className="pt-2 border-t border-gray-200 flex justify-between font-bold text-sm text-gray-900">
+                  <span>Total Amount</span>
+                  <span className={`font-mono ${isPending(detail) ? "text-amber-600" : "text-emerald-600"}`}>{fmtPrice(detail.amount)}</span>
+                </div>
               </div>
             </div>
 

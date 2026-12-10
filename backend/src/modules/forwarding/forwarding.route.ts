@@ -14,5 +14,4 @@ export const forwardingRoutes = new Elysia()
       .get("/privacy", h.getPrivacy as any, { detail: { tags: ["Privacy"], summary: "Get privacy status" } })
       .put("/privacy", h.enablePrivacy as any, { detail: { tags: ["Privacy"], summary: "Enable privacy" } })
       .delete("/privacy", h.disablePrivacy as any, { detail: { tags: ["Privacy"], summary: "Disable privacy" } })
-      .post("/privacy/buy", h.buyPrivacy as any, { detail: { tags: ["Privacy"], summary: "Buy privacy" } })
   );

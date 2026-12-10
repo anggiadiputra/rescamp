@@ -9,13 +9,10 @@ import { api } from "../lib/api";
 import { hasResellerCapabilities, type Domain } from "../lib/types";
 import { useAuth } from "../contexts/AuthContext";
 import { useSettings } from "../contexts/SettingsContext";
+import { formatRupiah, toRupiah } from "../lib/money";
 
 function fmtPrice(amount: any): string {
-  if (!amount) return "";
-  const num = Number(amount);
-  if (isNaN(num)) return "";
-  const actual = num < 1000 ? num * 1000 : num;
-  return `Rp ${Math.round(actual).toLocaleString("id-ID")}`;
+  return formatRupiah(amount, "Rp", "Harga tidak tersedia");
 }
 
 function formatDateOnly(dateStr?: string | null): string {
@@ -956,7 +953,7 @@ export default function DomainDetailPage() {
                   <div>
                     <span className="text-xs font-bold text-gray-900 block">Sertakan / Perpanjang WHOIS Protection</span>
                     <span className="text-[11px] text-gray-500 block">
-                      Proteksi privasi identitas WHOIS (+ {fmtPrice((priceList[domain.tld?.toLowerCase()]?.privacy_protect) || 70000)} / tahun)
+                      Proteksi privasi identitas WHOIS (+ {fmtPrice(priceList[domain.tld?.toLowerCase()]?.privacy_protect)} / tahun)
                     </span>
                   </div>
                 </label>
@@ -967,15 +964,16 @@ export default function DomainDetailPage() {
             {(() => {
               const domainTld = domain.tld?.toLowerCase() || "";
               const pInfo = priceList[domainTld] || {};
-              const rawRenewPrice = pInfo.price_renew || 150000;
-              const renewUnitPrice = Number(rawRenewPrice) < 1000 ? Number(rawRenewPrice) * 1000 : Number(rawRenewPrice);
+              // No invented fallback (was Rp 150.000 / Rp 70.000): show
+              // "Harga tidak tersedia" — the server prices (or refuses) the order.
+              const renewUnitPrice = toRupiah(pInfo.price_renew);
+              const privacyUnitPrice = toRupiah(pInfo.privacy_protect);
 
-              const rawPrivacyPrice = pInfo.privacy_protect || 70000;
-              const privacyUnitPrice = Number(rawPrivacyPrice) < 1000 ? Number(rawPrivacyPrice) * 1000 : Number(rawPrivacyPrice);
-
-              const domainTotalCost = renewUnitPrice * renewYears;
-              const privacyTotalCost = (!isIdDomain && renewWithPrivacy) ? privacyUnitPrice * renewYears : 0;
-              const grandTotalCost = domainTotalCost + privacyTotalCost;
+              const domainTotalCost = renewUnitPrice !== null ? renewUnitPrice * renewYears : null;
+              const privacyTotalCost = (!isIdDomain && renewWithPrivacy)
+                ? (privacyUnitPrice !== null ? privacyUnitPrice * renewYears : null)
+                : 0;
+              const grandTotalCost = domainTotalCost !== null && privacyTotalCost !== null ? domainTotalCost + privacyTotalCost : null;
 
               return (
                 <div className="p-3.5 bg-gray-50 rounded-xl border border-gray-200/80 space-y-2 text-xs">
@@ -1030,8 +1028,7 @@ export default function DomainDetailPage() {
             {(() => {
               const domainTld = domain.tld?.toLowerCase() || "";
               const pInfo = priceList[domainTld] || {};
-              const rawPrivacyPrice = pInfo.privacy_protect || 70000;
-              const privacyUnitPrice = Number(rawPrivacyPrice) < 1000 ? Number(rawPrivacyPrice) * 1000 : Number(rawPrivacyPrice);
+              const privacyUnitPrice = toRupiah(pInfo.privacy_protect);
 
               return (
                 <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between">
