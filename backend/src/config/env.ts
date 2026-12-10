@@ -6,6 +6,12 @@ const envVars = {
   DB_USER: process.env.DB_USER || "root",
   DB_PASSWORD: process.env.DB_PASSWORD || "",
   DB_NAME: process.env.DB_NAME || "domain_dashboard",
+  // POOL: how many MySQL connections this process may hold open at once
+  // (mysql2 default is 10) and how many callers may wait for a free slot before
+  // failing fast with 503 instead of hanging. Both are explicit so production
+  // can tune capacity from .env without shipping code.
+  DB_CONNECTION_LIMIT: parseInt(process.env.DB_CONNECTION_LIMIT || "10", 10),
+  DB_QUEUE_LIMIT: parseInt(process.env.DB_QUEUE_LIMIT || "12", 10),
   JWT_SECRET: process.env.JWT_SECRET as string,
   // JWT-ROTATION: previous secret kept during a rotation window so tokens
   // signed before the rotation keep verifying. Optional; empty when not rotating.
