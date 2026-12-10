@@ -8,7 +8,7 @@ import { verifyTurnstileToken } from "../../lib/turnstile";
 import { resolveResellerCreds } from "../../lib/reseller-creds";
 
 async function getUser(ctx: any) {
-  const userId = Number(ctx.store?.user?.sub);
+  const userId = Number(ctx.authUser?.sub);
   const [user] = await db.select().from(users).where(eq(users.id, userId));
   if (!user) throw new AppError("User not found", 404);
   return user;
@@ -91,7 +91,7 @@ export async function listRemote(ctx: any) {
 
 export async function sync(ctx: any) {
   try {
-    const userId = Number(ctx.store?.user?.sub);
+    const userId = Number(ctx.authUser?.sub);
     console.log(`[customers.handler] 🚀 Starting customer sync for userId=${userId}...`);
     const result = await svc.syncCustomersFromLiquid(userId);
     console.log(`[customers.handler] ✅ Customer sync completed:`, result);

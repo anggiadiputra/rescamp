@@ -35,8 +35,17 @@ async function resolveDomainRef(liquid: LiquidClient, domain: any): Promise<stri
   return ref || String(domain.domainName || domain.id);
 }
 
+// SECURITY: `type` comes straight from the URL (`/dns/:type`) and is spliced
+// into the Liquid API path. Unvalidated, a decoded "../../<other-domain>/…"
+// walked out of the caller's own domain and hit ANY domain on the reseller
+// account with the reseller's credentials (DNS hijack, unlock, delete).
+const ALLOWED_DNS_TYPES = new Set(["a", "aaaa", "cname", "mx", "txt", "ns", "srv"]);
+
 function mapDnsType(type: string): string {
-  const t = type.toLowerCase();
+  const t = String(type || "").toLowerCase();
+  if (!ALLOWED_DNS_TYPES.has(t)) {
+    throw new AppError("Tipe DNS record tidak valid.", 422);
+  }
   if (t === "a") return "ip";
   if (t === "aaaa") return "ipv6";
   return t;
@@ -61,6 +70,7 @@ function normalizeRecord(record: any, type: string): { hostname: string; value: 
 }
 
 export async function listRecords(user: { resellerId: string | null; apiKey: string | null }, userParam: any, domainLookup: string | number, type: string) {
+  mapDnsType(type); // reject a bad type before ANY upstream call
   const domain = await getDomain(userParam, domainLookup);
   const liquid = await getLiquid(userParam);
   const domainRef = await resolveDomainRef(liquid, domain);
@@ -74,6 +84,7 @@ export async function addRecord(
   user: { resellerId: string | null; apiKey: string | null }, userParam: any, domainLookup: string | number,
   type: string, data: { hostname: string; value: string; ttl?: number },
 ) {
+  mapDnsType(type); // reject a bad type before ANY upstream call
   const domain = await getDomain(userParam, domainLookup);
   if (domain.status === "suspended") {
     throw new AppError(
@@ -90,6 +101,7 @@ export async function updateRecord(
   user: { resellerId: string | null; apiKey: string | null }, userParam: any, domainLookup: string | number,
   type: string, oldHost: string, oldValue: string, data: { hostname: string; value: string; ttl?: number },
 ) {
+  mapDnsType(type); // reject a bad type before ANY upstream call
   const domain = await getDomain(userParam, domainLookup);
   if (domain.status === "suspended") {
     throw new AppError(
@@ -106,6 +118,7 @@ export async function deleteRecord(
   user: { resellerId: string | null; apiKey: string | null }, userParam: any, domainLookup: string | number,
   type: string, hostname: string, value: string,
 ) {
+  mapDnsType(type); // reject a bad type before ANY upstream call
   const domain = await getDomain(userParam, domainLookup);
   if (domain.status === "suspended") {
     throw new AppError(

@@ -6,7 +6,7 @@ import { AppError } from "../../lib/error";
 import { resolveResellerCreds } from "../../lib/reseller-creds";
 
 async function getUser(ctx: any) {
-  const userId = Number(ctx.store?.user?.sub);
+  const userId = Number(ctx.authUser?.sub);
   const [user] = await db.select().from(users).where(eq(users.id, userId));
   if (!user) throw new AppError("User not found", 404);
   return user;
@@ -31,7 +31,7 @@ export async function balance(ctx: any) {
 
 export async function prices(ctx: any) {
   try {
-    const userId = Number(ctx.store?.user?.sub || 0);
+    const userId = Number(ctx.authUser?.sub || 0);
     const creds = userId ? await getResellerCreds(ctx) : await resolveResellerCreds(0);
     const forceRefresh = ctx.query?.refresh === "true" || ctx.query?.refresh === "1";
     const result = await svc.getPrices(creds, forceRefresh);

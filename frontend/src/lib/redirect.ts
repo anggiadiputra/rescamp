@@ -9,6 +9,10 @@ export function safeInternalPath(raw: string | null | undefined, fallback = "/do
   try {
     const url = new URL(raw, window.location.origin);
     if (url.origin !== window.location.origin) return fallback;
+    // Dot segments are resolved by the parser: "/.//evil.com" (or "/a/..//evil.com")
+    // stays same-origin here but yields pathname "//evil.com" — a protocol-relative
+    // URL that navigates off-site once assigned to location. Reject it.
+    if (url.pathname.startsWith("//") || url.pathname.includes("\\")) return fallback;
     return `${url.pathname}${url.search}${url.hash}`;
   } catch {
     return fallback;

@@ -22,6 +22,26 @@ function mapLiquidErrorToClient(status: number, path: string): string {
   return "Permintaan ke registrar gagal. Periksa kembali data Anda atau coba lagi nanti.";
 }
 
+/**
+ * Defense in depth for every Liquid call: callers splice user-derived values
+ * (DNS type/host/value, ids, emails) into the path, and `encodeURIComponent`
+ * does NOT encode "." — so a segment of ".." (or "%2E%2E", which the URL
+ * parser also treats as a dot segment) would be normalised by fetch() and
+ * re-target the request at another resource on the reseller account. A "#"
+ * would silently cut the rest of the path off.
+ */
+function assertSafeLiquidPath(path: string): void {
+  const pathOnly = path.split("?")[0] ?? "";
+  const hasDotSegment = pathOnly.split("/").some((seg) => {
+    const s = seg.toLowerCase().replace(/%2e/g, ".");
+    return s === "." || s === "..";
+  });
+  if (hasDotSegment || path.includes("#")) {
+    console.warn(`[liquid] refused unsafe API path: ${path.slice(0, 200)}`);
+    throw new AppError("Permintaan tidak valid.", 400);
+  }
+}
+
 export class LiquidClient {
   private baseURL: string;
   private authHeader: string;
@@ -38,6 +58,7 @@ export class LiquidClient {
     body?: Record<string, any>,
     timeoutMs: number = 30_000
   ): Promise<T> {
+    assertSafeLiquidPath(path);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     const url = `${this.baseURL}${path}`;

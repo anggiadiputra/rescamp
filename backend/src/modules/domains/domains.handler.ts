@@ -7,7 +7,7 @@ import { AppError } from "../../lib/error";
 import { resolveOrderCustomerId } from "../../lib/tenant-access";
 
 async function getUser(ctx: any) {
-  const userId = Number(ctx.store?.user?.sub);
+  const userId = Number(ctx.authUser?.sub);
   const [user] = await db.select().from(users).where(eq(users.id, userId));
   if (!user) throw new AppError("User not found", 404);
   return user;
@@ -23,7 +23,7 @@ import { resolveResellerCreds, resolveCredsFromUser } from "../../lib/reseller-c
 // to a customer. Only an unauthenticated visitor may use the master reseller
 // key, and only for public availability/pricing checks.
 async function getResellerCreds(ctx: any) {
-  const userId = Number(ctx.store?.user?.sub);
+  const userId = Number(ctx.authUser?.sub);
   if (userId && !isNaN(userId)) {
     const u = await getUser(ctx);
     const creds = await resolveResellerCreds(u.id);

@@ -178,6 +178,17 @@ export const paymentRoutes = new Elysia({ prefix: "/payments" })
         return "Amount Mismatch";
       }
 
+      // `reference` is NOT covered by the signature either. It used to become
+      // the payment_id, and the core looks transactions up by payment_id
+      // FIRST — so a replayed valid callback for a paid order A carrying
+      // reference=<payment id of order B> provisioned B for free. Only the
+      // reference we stored at checkout is trusted.
+      if (reference && tx.paymentId && String(reference) !== String(tx.paymentId)) {
+        console.warn(`[duitku callback] reference mismatch for ${merchantOrderId}`);
+        set.status = 400;
+        return "Reference Mismatch";
+      }
+
       // The callback signature covers merchantCode+amount+orderId only — NOT
       // resultCode — so a captured callback for this order could be replayed
       // with resultCode "00". Confirm success with Duitku before provisioning.
@@ -210,7 +221,7 @@ export const paymentRoutes = new Elysia({ prefix: "/payments" })
         event_type: eventType,
         data: {
           order_id: String(merchantOrderId),
-          payment_id: String(reference || tx.paymentId || ""),
+          payment_id: String(tx.paymentId || ""),
           amount: Math.round(cbAmount),
           channel: String(cb.paymentCode || ""),
           issuer_code: String(cb.issuerCode || ""),
@@ -232,9 +243,11 @@ export const paymentRoutes = new Elysia({ prefix: "/payments" })
   // Status check for frontend & payment link status polling
   .get(
     "/status/:orderId",
-    async ({ params, store, set }) => {
-      const userId = Number((store as any)?.user?.sub || 0);
-      const role = String((store as any)?.user?.role || "");
+    async (ctx: any) => {
+      const { params, set } = ctx;
+      // Per-request identity set by authGuard (never the shared app `store`).
+      const userId = Number(ctx.authUser?.sub || 0);
+      const role = String(ctx.authUser?.role || "");
       const { orderId } = params;
 
         const cleanOrderId = String(orderId || "").trim();

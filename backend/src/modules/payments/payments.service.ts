@@ -758,8 +758,18 @@ async function processWebhookPayloadCore(
 // LIKE on description was matching substring collisions across transactions.
   let tx: any = null;
   if (paymentId) {
-    const [byPayId] = await db.select().from(transactions).where(eq(transactions.paymentId, paymentId)).limit(1);
+    // Scoped to the gateway that sent the event: payment ids from different
+    // gateways share one column and must never resolve each other's orders.
+    const [byPayId] = await db.select().from(transactions)
+      .where(and(eq(transactions.paymentGateway, gateway), eq(transactions.paymentId, paymentId)))
+      .limit(1);
     tx = byPayId || null;
+    // An event naming BOTH ids must name the same order — otherwise one paid
+    // payment could be pointed at a different (unpaid) order.
+    if (tx && orderId && tx.orderId && String(tx.orderId) !== String(orderId)) {
+      console.error(`[webhook] payment_id ${paymentId} belongs to ${tx.orderId}, event names ${orderId} — refused`);
+      return { status: "order_payment_mismatch" };
+    }
   }
 
   if (!tx && orderId) {
@@ -812,7 +822,7 @@ async function processWebhookPayloadCore(
 
   // Out-of-Order Webhook Guard
   if (eventType === "payment.failed" || eventType === "payment.expired" || eventType === "payment.cancelled" || eventType === "payment.canceled") {
-    if (tx.paymentStatus === "completed" || tx.status === "completed" || tx.status === "processing_domain") {
+    if (tx.paymentStatus === "completed" || tx.status === "completed" || tx.status === "processing_domain" || tx.status === "action_required") {
       return { status: "ignored_already_completed" };
     }
     const finalStatus = eventType.includes("cancel") ? "cancelled" : eventType === "payment.failed" ? "failed" : "expired";
@@ -822,8 +832,12 @@ async function processWebhookPayloadCore(
     }).where(
       and(
         eq(transactions.id, tx.id),
-        ne(transactions.status, "completed"),
-        ne(transactions.status, "processing_domain")
+        // Only an order that is still awaiting payment may become
+        // failed/expired/cancelled. A paid order (incl. one parked in
+        // action_required) must never be downgraded by a late/stale event —
+        // the snapshot check above can be stale, so the WHERE is the guard.
+        eq(transactions.status, "pending_payment"),
+        or(isNull(transactions.paymentStatus), ne(transactions.paymentStatus, "completed")),
       )
     );
 
