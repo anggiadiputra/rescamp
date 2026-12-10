@@ -103,14 +103,23 @@ export async function renew(ctx: any) {
   const creds = user.role === "customer" ? await getResellerCreds(ctx) : user;
   const years = Number(ctx.body?.years || 1);
   const purchasePrivacyProtection = Boolean(ctx.body?.purchase_privacy_protection ?? ctx.body?.privacy_protection);
-  const result = await svc.orderRenewDomain(creds as any, user, ctx.params.id, years, { purchasePrivacyProtection });
+  // Forward the checkout gateway choice — it was dropped here, so renewals
+  // always went to Sumopod even when the customer picked Duitku.
+  const result = await svc.orderRenewDomain(creds as any, user, ctx.params.id, years, {
+    purchasePrivacyProtection,
+    gateway: ctx.body?.gateway,
+    payment_method: ctx.body?.payment_method,
+  });
   return { data: result };
 }
 
 export async function buyPrivacy(ctx: any) {
   const user = await getUser(ctx);
   const creds = user.role === "customer" ? await getResellerCreds(ctx) : user;
-  const result = await svc.orderBuyPrivacy(creds as any, user, ctx.params.id);
+  const result = await svc.orderBuyPrivacy(creds as any, user, ctx.params.id, {
+    gateway: ctx.body?.gateway,
+    payment_method: ctx.body?.payment_method,
+  });
   return { data: result };
 }
 

@@ -281,8 +281,13 @@ export async function completeProfile(
   // already exist (registration auto-creates one); blindly INSERTing a second
   // row would trip customers_email_unique and bounce the customer back into the
   // /complete-profile redirect loop.
+  // userId is the CUSTOMER's own login (same as auth.register). The parent
+  // reseller still sees this row through its child users (loadTenantScope),
+  // and createDomainOrderPayment copies customers.userId onto the transaction
+  // so the customer sees their own invoices — pointing it at the reseller hid
+  // every invoice from the customer and sent their emails to the reseller.
   await db.insert(customers).values({
-    userId: user.parentResellerId || user.id,
+    userId: user.id,
     liquidCustomerId,
     name: user.name,
     email: user.email,
@@ -295,7 +300,7 @@ export async function completeProfile(
     phone: data.phone,
   }).onDuplicateKeyUpdate({
     set: {
-      userId: user.parentResellerId || user.id,
+      userId: user.id,
       liquidCustomerId: liquidCustomerId || sql`${customers.liquidCustomerId}`,
       company: data.company,
       address: data.address,

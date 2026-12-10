@@ -1,5 +1,4 @@
 import * as svc from "./forwarding.service";
-import * as domainsSvc from "../domains/domains.service";
 import { db } from "../../db";
 import { users } from "../../db/schema";
 import { eq } from "drizzle-orm";
@@ -67,13 +66,4 @@ export async function disablePrivacy(ctx: any) {
   const { user, creds } = await getResellerCreds(ctx);
   await svc.disablePrivacy(creds, user.id, ctx.params.id);
   return new Response(null, { status: 204 });
-}
-
-export async function buyPrivacy(ctx: any) {
-  const { user, creds } = await getResellerCreds(ctx);
-  // Create a Sumopod payment link instead of charging reseller balance directly.
-  // On payment completion (webhook), svc.buyPrivacy is invoked to actually
-  // purchase privacy on Resellercamp and flip the local flag.
-  const result = await domainsSvc.orderBuyPrivacy(creds as any, user.id, ctx.params.id);
-  return { data: result };
 }

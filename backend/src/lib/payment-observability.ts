@@ -460,8 +460,11 @@ export async function replayOrderForAdmin(orderId: string): Promise<{ ok: boolea
     .limit(1);
 
   if (!tx) return { ok: false, status: "not_found", message: "Order tidak ditemukan." };
-  if (tx.status === "completed" || tx.status === "processing_domain") {
-    return { ok: true, status: tx.status, message: `Order sudah berstatus ${tx.status}.` };
+  if (tx.status === "completed") {
+    return { ok: true, status: tx.status, message: "Order sudah selesai (completed)." };
+  }
+  if (tx.status === "processing_domain") {
+    return { ok: false, status: tx.status, message: "Order sedang diproses. Cek lagi dalam beberapa menit sebelum replay." };
   }
 
   const confirmation = await confirmPaymentAtGateway(tx);
@@ -503,17 +506,22 @@ export async function replayOrderForAdmin(orderId: string): Promise<{ ok: boolea
       status: "completed",
       _adminReplay: true,
     },
-  }, gateway);
+  }, gateway, { allowFromActionRequired: true });
 
+  // Only a real end-to-end success counts. `already_processing` means this
+  // replay did NOT run anything (another attempt owns the row) and
+  // `action_failed` means provisioning failed again — reporting either as
+  // "berhasil" told admins a stuck order was fixed when it was not.
   const status = String(res?.status || "unknown");
-  const ok = status === "processed_successfully" || status === "already_processing";
-  return {
-    ok,
-    status,
-    message: ok
-      ? "Order berhasil diproses ulang."
-      : `Replay ditolak oleh sistem: ${status}.`,
-  };
+  const ok = status === "processed_successfully" || status === "reconciled_completed";
+  const message = ok
+    ? "Order berhasil diproses ulang."
+    : status === "already_processing"
+      ? "Replay tidak dijalankan: order sedang diproses oleh proses lain. Cek lagi dalam beberapa menit."
+      : status === "action_failed"
+        ? `Replay gagal: provisioning di Resellercamp masih error (${res?.error || "lihat log"}).`
+        : `Replay ditolak oleh sistem: ${status}.`;
+  return { ok, status, message };
 }
 
 /**

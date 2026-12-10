@@ -59,20 +59,15 @@ export async function getPrices(user: { id?: number; resellerId: string | null; 
   const creds = await resolveResellerCreds(user?.id || 0);
   const liquid = getLiquid(creds);
 
-  // Fetch customer prices from Resellercamp, fall back to account prices
+  // Customer (sell) prices only. This backs the PUBLIC /billing/prices
+  // endpoint: the old fallback to /account/prices published the reseller's
+  // wholesale cost to anyone whenever the customer price list failed — and
+  // showed customers prices they would not actually be charged.
   try {
     const raw = await liquid.getCustomerPrices(forceRefresh);
     return formatCustomerPrices(raw);
-  } catch {
-    // Falls through to account prices
-  }
-
-  // Fallback: try reseller account prices live (GET /account/prices)
-  try {
-    const raw = await liquid.getPrices(forceRefresh);
-    return formatCustomerPrices(raw);
   } catch (err: any) {
-    console.warn("[billing.service] getPrices live fallback warning:", err?.message || err);
+    console.warn("[billing.service] customer price list unavailable:", err?.message || err);
     return {};
   }
 }
@@ -214,12 +209,22 @@ async function upsertLiquidTransaction(userId: number, item: any) {
  * fight a live webhook.
  */
 export async function recoverStuckProcessingDomains(staleMinutes = 30) {
-  const staleBefore = new Date(Date.now() - staleMinutes * 60 * 1000);
+  // Measure how long the row has been PROCESSING (metadata.processingStartedAt,
+  // set by every claim), not how old the order is: Sumopod links live 1h and
+  // Duitku VAs 24h, so an order paid >30 min after creation used to be yanked
+  // to action_required mid-provisioning and then provisioned a second time by
+  // the retry sweeper. Rows claimed before the marker existed fall back to
+  // created_at.
+  const staleBeforeMs = Date.now() - staleMinutes * 60 * 1000;
   const result: any = await db.update(transactions)
     .set({ status: "action_required" })
     .where(and(
       eq(transactions.status, "processing_domain"),
-      sql`${transactions.createdAt} IS NOT NULL AND ${transactions.createdAt} < ${staleBefore}`
+      sql`COALESCE(
+        CASE WHEN JSON_VALID(${transactions.metadata})
+          THEN CAST(JSON_UNQUOTE(JSON_EXTRACT(${transactions.metadata}, '$.processingStartedAt')) AS UNSIGNED) END,
+        UNIX_TIMESTAMP(${transactions.createdAt}) * 1000
+      ) < ${staleBeforeMs}`
     ));
   const changed = result[0]?.affectedRows ?? result?.affectedRows ?? 0;
   if (changed > 0) {
@@ -268,7 +273,7 @@ export async function sweepActionRequiredRetries() {
     const casResult: any = await db.update(transactions)
       .set({
         status: "processing_domain",
-        metadata: sql`JSON_SET(COALESCE(${transactions.metadata}, JSON_OBJECT()), '$.retryCount', ${currentRetry + 1})`
+        metadata: sql`JSON_SET(COALESCE(${transactions.metadata}, JSON_OBJECT()), '$.retryCount', ${currentRetry + 1}, '$.processingStartedAt', ${Date.now()})`
       })
       .where(and(
         eq(transactions.id, row.id),
@@ -338,12 +343,18 @@ export async function sweepActionRequiredRetries() {
         }
       }
 
-      await db.update(transactions).set({ status: "completed" }).where(eq(transactions.id, tx.id));
+      await db.update(transactions).set({ status: "completed" }).where(and(
+        eq(transactions.id, tx.id),
+        inArray(transactions.status, ["processing_domain", "action_required"]),
+      ));
       console.log(`[sweeper] retried action_required tx ${tx.id} -> completed`);
       processed++;
     } catch (err: any) {
       const updatedMeta = sql`JSON_SET(COALESCE(${transactions.metadata}, JSON_OBJECT()), '$.lastError', ${err?.message || String(err)})`;
-      await db.update(transactions).set({ status: "action_required", metadata: updatedMeta }).where(eq(transactions.id, tx.id));
+      await db.update(transactions).set({ status: "action_required", metadata: updatedMeta }).where(and(
+        eq(transactions.id, tx.id),
+        eq(transactions.status, "processing_domain"),
+      ));
       console.warn(`[sweeper] retry ${currentRetry + 1}/${MAX_ACTION_REQUIRED_RETRIES} failed for tx ${tx.id}: ${err?.message || err}`);
     }
   }

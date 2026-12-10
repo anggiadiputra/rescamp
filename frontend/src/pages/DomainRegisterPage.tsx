@@ -6,13 +6,10 @@ import { useAuth } from "../contexts/AuthContext";
 import { useSettings } from "../contexts/SettingsContext";
 import { api } from "../lib/api";
 import type { Customer } from "../lib/types";
+import { formatRupiah, toRupiah } from "../lib/money";
 
 function fmtPrice(amount: any): string {
-  if (!amount) return "";
-  const num = Number(amount);
-  if (isNaN(num)) return "";
-  const actual = num < 1000 ? num * 1000 : num;
-  return `Rp ${Math.round(actual).toLocaleString("id-ID")}`;
+  return formatRupiah(amount, "Rp", "Harga tidak tersedia");
 }
 
 export default function DomainRegisterPage() {
@@ -222,6 +219,7 @@ export default function DomainRegisterPage() {
     if (transferSubmitting) return;
     if (!transferDomain.includes(".")) { setError("Sila masukkan nama domain lengkap (misal: bisnisku.com)"); return; }
     if (!customerId && user?.role !== "customer") { setError("Sila pilih kontak pemilik domain"); return; }
+    if (!authCode.trim()) { setError("Kode otorisasi (EPP/Auth Code) wajib diisi."); return; }
     const effectiveCustomerId = (customerId && customerId !== "__self__") ? Number(customerId) : undefined;
 
     setTransferSubmitting(true);
@@ -229,7 +227,7 @@ export default function DomainRegisterPage() {
     try {
       const res: any = await api.post("/domains/transfer", {
         domain_name: transferDomain.trim(),
-        auth_code: authCode.trim() || undefined,
+        auth_code: authCode.trim(),
         customer_id: effectiveCustomerId,
         ...(gateway === "duitku" ? { gateway, payment_method: channel } : { gateway }),
       });
@@ -256,21 +254,24 @@ export default function DomainRegisterPage() {
   const isIdDomain = selectedTld === "id" || selectedTld.endsWith(".id");
   const activePrivacy = isIdDomain ? false : privacy;
 
-  // Price calculations
-  const unitPriceNum = Number(selectedDomain?.price || "180");
-  const actualUnitPrice = unitPriceNum < 1000 ? unitPriceNum * 1000 : unitPriceNum;
-  const domainRegistrationTotal = selectedDomain?.create_years?.[years] ? Number(selectedDomain.create_years[years]) : (actualUnitPrice * years);
+  // Price calculations — never invent a price: a missing price used to show a
+  // hardcoded Rp 180.000 / Rp 70.000 that the customer was then NOT charged
+  // (the server bills the real price, or refuses when it has none).
+  const actualUnitPrice = toRupiah(selectedDomain?.price);
+  const yearsTotal = (y: number): number | null =>
+    toRupiah(selectedDomain?.create_years?.[y]) ?? (actualUnitPrice !== null ? actualUnitPrice * y : null);
+  const domainRegistrationTotal = yearsTotal(years);
 
-  const rawPrivacyPrice = Number(selectedDomain?.privacy_protect || selectedDomain?.privacy_price || "70");
-  const actualPrivacyUnitPrice = rawPrivacyPrice < 1000 ? rawPrivacyPrice * 1000 : rawPrivacyPrice;
-  const privacyTotalPrice = activePrivacy ? (actualPrivacyUnitPrice * years) : 0;
+  const actualPrivacyUnitPrice = toRupiah(selectedDomain?.privacy_protect || selectedDomain?.privacy_price);
+  const privacyTotalPrice = activePrivacy ? (actualPrivacyUnitPrice !== null ? actualPrivacyUnitPrice * years : null) : 0;
 
-  const totalPrice = domainRegistrationTotal + privacyTotalPrice;
+  const totalPrice = domainRegistrationTotal !== null && privacyTotalPrice !== null ? domainRegistrationTotal + privacyTotalPrice : null;
+  const priceUnavailable = !!selectedDomain && totalPrice === null;
 
   const transferTld = transferDomain.includes(".") ? transferDomain.trim().split(".").slice(1).join(".").toLowerCase() : "";
   const transferPriceInfo = priceList[transferTld];
   const rawTransferPrice = transferPriceInfo?.price_transfer || transferPriceInfo?.price_renew;
-  const actualTransferPriceVal = rawTransferPrice ? (Number(rawTransferPrice) < 1000 ? Number(rawTransferPrice) * 1000 : Number(rawTransferPrice)) : 0;
+  const actualTransferPriceVal = toRupiah(rawTransferPrice) ?? 0;
 
   return (
     <div className="space-y-6 max-w-4xl mx-auto pb-12">
@@ -502,7 +503,7 @@ export default function DomainRegisterPage() {
                   className="w-full px-3.5 py-2.5 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-black bg-white font-medium shadow-xs font-mono"
                 >
                   {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((y) => {
-                    const yPrice = selectedDomain?.create_years?.[y] ? Number(selectedDomain.create_years[y]) : (actualUnitPrice * y);
+                    const yPrice = yearsTotal(y);
                     return (
                       <option key={y} value={y}>
                         {y} Year{y > 1 ? "s" : ""} - {fmtPrice(yPrice)}
@@ -652,7 +653,7 @@ export default function DomainRegisterPage() {
               <Button
                 variant="primary"
                 onClick={submit}
-                disabled={submitting || (!isCustomer && customers.length === 0)}
+                disabled={submitting || priceUnavailable || (!isCustomer && customers.length === 0)}
                 className="w-full py-3.5 text-sm font-bold shadow-xs"
               >
                 {submitting ? (

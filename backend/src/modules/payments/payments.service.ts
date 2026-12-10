@@ -1,6 +1,6 @@
 import { db, withMutexLock } from "../../db";
 import { transactions, domains, users, customers } from "../../db/schema";
-import { eq, and, sql, or, inArray, ne } from "drizzle-orm";
+import { eq, and, sql, or, inArray, ne, isNull } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { sumopodClient } from "../../lib/sumopod";
 import { LiquidClient } from "../../lib/liquid";
@@ -9,7 +9,7 @@ import { resolveResellerCreds } from "../../lib/reseller-creds";
 import { canAccessTenantResource, loadTenantScope } from "../../lib/tenant-access";
 import { sendOrderNotification } from "../../lib/email";
 import { reconcileWebhookAmount } from "../../lib/payment-amount";
-import { reportPaymentOutcome } from "../../lib/payment-observability";
+import { reportPaymentOutcome, confirmPaymentAtGateway } from "../../lib/payment-observability";
 import { env } from "../../config/env";
 
 export interface CreateDomainOrderPayload {
@@ -253,6 +253,10 @@ export async function createDomainOrderPayment(payload: CreateDomainOrderPayload
         }
         await new Promise((r) => setTimeout(r, 200));
       }
+      // Still no payment link after waiting: the first submission is still
+      // creating it. Never fall through to a second claim INSERT — that would
+      // create a second transaction + payment link for the same order.
+      throw new AppError(`Pesanan untuk ${fullDomain} masih diproses. Silakan muat ulang halaman tagihan dalam beberapa detik.`, 409);
     } else {
       // Different user owns the active transaction, reject to prevent double charging
       throw new AppError(`Domain ${fullDomain} sedang dalam proses pemesanan oleh pengguna lain. Silakan coba beberapa saat lagi.`, 409);
@@ -645,14 +649,69 @@ export async function createDomainOrderPayment(payload: CreateDomainOrderPayload
  * raises an operator alert. The webhook route ACKs with HTTP 200 even when an
  * event is refused, so without this wrapper a dropped payment is invisible.
  */
-export async function processWebhookPayload(payload: any, gateway: "sumopod" | "duitku" = "sumopod") {
+export interface ProcessPaymentOptions {
+  /** Admin replay only: also reclaim a paid order parked in action_required.
+   *  Passed in code, never derived from the (gateway-controlled) payload. */
+  allowFromActionRequired?: boolean;
+}
+
+/**
+ * Sumopod notification authenticated ONLY by the static `x-webhook-token`
+ * (no valid Svix signature). A static token has no timestamp/nonce and can
+ * leak, so the payload is untrusted: it is used solely to locate the order.
+ * Truth (paid? how much?) comes from Sumopod's API using the paymentId WE
+ * stored at checkout — never the payload's ids or amounts. Non-paid states are
+ * ignored here; expiry is handled by sweepExpiredTransactions.
+ */
+export async function processUnsignedSumopodNotification(payload: any) {
+  const data = payload?.data || payload || {};
+  const eventType = payload?.event_type || payload?.type || payload?.event || null;
+  const orderId = data?.order_id || data?.orderId || data?.reference_id || null;
+  const paymentId = data?.payment_id || data?.paymentId || null;
+
+  let tx: any = null;
+  if (orderId) {
+    [tx] = await db.select().from(transactions)
+      .where(and(eq(transactions.paymentGateway, "sumopod"), eq(transactions.orderId, String(orderId))))
+      .limit(1);
+  }
+  if (!tx && paymentId) {
+    [tx] = await db.select().from(transactions)
+      .where(and(eq(transactions.paymentGateway, "sumopod"), eq(transactions.paymentId, String(paymentId))))
+      .limit(1);
+  }
+  if (!tx) {
+    await reportPaymentOutcome({ orderId, paymentId, gateway: "sumopod", eventType, outcome: "transaction_not_found" });
+    return { status: "transaction_not_found" };
+  }
+  if (tx.status === "completed") return { status: "ignored_already_completed" };
+
+  const confirmation = await confirmPaymentAtGateway(tx);
+  if (!confirmation.paid) {
+    await reportPaymentOutcome({
+      orderId: tx.orderId, paymentId: tx.paymentId, gateway: "sumopod", eventType,
+      outcome: "unsigned_unconfirmed", detail: { reason: confirmation.reason },
+    });
+    return { status: "unsigned_unconfirmed" };
+  }
+  return processWebhookPayload({
+    event_type: "payment.completed",
+    data: { ...confirmation.data, order_id: tx.orderId, payment_id: tx.paymentId },
+  }, "sumopod");
+}
+
+export async function processWebhookPayload(
+  payload: any,
+  gateway: "sumopod" | "duitku" = "sumopod",
+  opts: ProcessPaymentOptions = {},
+) {
   const eventType = payload?.event_type || payload?.type || payload?.event || null;
   const data = payload?.data || payload || {};
   const orderId = data?.order_id || data?.orderId || data?.reference_id || null;
   const paymentId = data?.payment_id || data?.paymentId || null;
 
   try {
-    const result: any = await processWebhookPayloadCore(payload, gateway);
+    const result: any = await processWebhookPayloadCore(payload, gateway, opts);
     const outcome = String(result?.status || "unknown");
     await reportPaymentOutcome({
       orderId,
@@ -680,7 +739,11 @@ export async function processWebhookPayload(payload: any, gateway: "sumopod" | "
   }
 }
 
-async function processWebhookPayloadCore(payload: any, gateway: "sumopod" | "duitku" = "sumopod") {
+async function processWebhookPayloadCore(
+  payload: any,
+  gateway: "sumopod" | "duitku" = "sumopod",
+  opts: ProcessPaymentOptions = {},
+) {
   const eventType = payload.event_type || payload.type || payload.event;
   const data = payload.data || payload;
   const orderId = data.order_id || data.orderId || data.reference_id;
@@ -798,21 +861,32 @@ async function processWebhookPayloadCore(payload: any, gateway: "sumopod" | "dui
   }
 
   // Race Condition Fix: Idempotency Guard
-  // Allow reclaim from pending_payment OR expired/failed (e.g. auto-expire fired before Sumopod webhook arrived).
-  // Ignore only if already in a terminal/locked state (completed/processing_domain).
+  // Allow reclaim from pending_payment, or from expired/failed when the money
+  // never arrived (e.g. auto-expire fired before the Sumopod webhook). A row
+  // that is already PAID (payment_status=completed) but parked in
+  // expired/failed/action_required is NOT re-provisioned by a webhook/poll —
+  // that path used to re-run register/renew on every status poll. Only an
+  // explicit admin replay may reclaim action_required.
+  // processingStartedAt marks when THIS attempt began, so the stuck-row
+  // recovery measures processing time, not order age.
+  const processingStartedAt = Date.now();
   const reclaimResult: any = await db
     .update(transactions)
     .set({
       paymentStatus: "completed",
       status: "processing_domain",
+      metadata: sql`CASE WHEN JSON_VALID(${transactions.metadata}) THEN JSON_SET(${transactions.metadata}, '$.processingStartedAt', ${processingStartedAt}) ELSE ${transactions.metadata} END`,
     })
     .where(
       and(
         eq(transactions.id, tx.id),
         or(
           eq(transactions.status, "pending_payment"),
-          eq(transactions.status, "expired"),
-          eq(transactions.status, "failed"),
+          and(
+            inArray(transactions.status, ["expired", "failed"]),
+            or(isNull(transactions.paymentStatus), ne(transactions.paymentStatus, "completed")),
+          ),
+          ...(opts.allowFromActionRequired ? [eq(transactions.status, "action_required")] : []),
         ) as any
       )
     );
@@ -834,6 +908,8 @@ async function processWebhookPayloadCore(payload: any, gateway: "sumopod" | "dui
   } catch (e) {
     return { status: "invalid_metadata" };
   }
+  // Keep the marker if a branch below rewrites metadata wholesale.
+  meta.processingStartedAt = processingStartedAt;
 
   // Resolve reseller credentials
   const [user] = await db.select().from(users).where(eq(users.id, tx.userId));
@@ -925,7 +1001,17 @@ async function processWebhookPayloadCore(payload: any, gateway: "sumopod" | "dui
       ) || null;
 
       const [existingDomain] = await db.select().from(domains).where(eq(domains.domainName, meta.domainName));
-      if (existingDomain) {
+      const existingIsForeignLive = !!existingDomain
+        && existingDomain.userId !== tx.userId
+        && existingDomain.status !== "cancelled"
+        && existingDomain.status !== "transferred";
+      if (existingIsForeignLive) {
+        // orderTransferDomain refuses domains still managed here; if one slipped
+        // in between order and payment, never hand another user's live row to
+        // the orderer just because a transfer was *initiated*. Leave it for an
+        // operator to reconcile.
+        console.error(`[payments] transfer ${tx.orderId}: ${meta.domainName} is still owned by user ${existingDomain.userId} (status ${existingDomain.status}); local ownership NOT reassigned to user ${tx.userId}.`);
+      } else if (existingDomain) {
         await db.update(domains).set({
           userId: tx.userId,
           customerId: targetLocalCustomerId || existingDomain.customerId,
@@ -1062,7 +1148,12 @@ async function processWebhookPayloadCore(payload: any, gateway: "sumopod" | "dui
     // because of the N6 yearsRenewed idempotency guard; it has been removed to
     // avoid a fragile double-bump path.
 
-    await db.update(transactions).set({ status: "completed" }).where(eq(transactions.id, tx.id));
+    // CAS: only settle the row this attempt owns (or one the stuck-recovery
+    // parked meanwhile) — never resurrect a row another path already settled.
+    await db.update(transactions).set({ status: "completed" }).where(and(
+      eq(transactions.id, tx.id),
+      inArray(transactions.status, ["processing_domain", "action_required"]),
+    ));
     console.log(`[sumopod webhook] Transaction ${tx.id} completed for ${meta.domainName}`);
 
     // Send payment-success email (customer + operator). Best-effort.
@@ -1111,8 +1202,13 @@ async function processWebhookPayloadCore(payload: any, gateway: "sumopod" | "dui
       processing: { status: "action_required", paymentStatus: "pending" },
     };
 
+    // The customer HAS paid (the reclaim above set payment_status=completed).
+    // The Resellercamp status describes the WHOLESALE invoice, not the
+    // customer's payment, so it must never downgrade payment_status, and any
+    // outcome other than "paid upstream" means paid-but-not-provisioned →
+    // action_required for retry / operator (refund) — never expired/failed,
+    // which webhooks and status polls would reclaim and provision again.
     let resolvedStatus = "action_required";
-    let resolvedPaymentStatus = "pending";
     let probed = false;
 
     if (liquidTransactionId) {
@@ -1121,8 +1217,7 @@ async function processWebhookPayloadCore(payload: any, gateway: "sumopod" | "dui
         const rawStatus = String(probedTxn?.status || "").toLowerCase();
         const mapped = liquidStatusMap[rawStatus];
         if (mapped) {
-          resolvedStatus = mapped.status;
-          resolvedPaymentStatus = mapped.paymentStatus;
+          resolvedStatus = mapped.status === "completed" ? "completed" : "action_required";
           probed = true;
           metaObj.reconciledFromLiquidStatus = rawStatus;
           console.log(`[sumopod webhook] Reconciled tx ${tx.id} status → ${resolvedStatus} (Resellercamp reported '${rawStatus}')`);
@@ -1138,16 +1233,14 @@ async function processWebhookPayloadCore(payload: any, gateway: "sumopod" | "dui
 
     await db.update(transactions).set({
       status: resolvedStatus as any,
-      paymentStatus: resolvedPaymentStatus as any,
       metadata: updatedMetaStr,
-    }).where(eq(transactions.id, tx.id));
+    }).where(and(eq(transactions.id, tx.id), eq(transactions.status, "processing_domain")));
 
-    // Mirror resolved status to the linked domain (if any) so the domain record stays consistent.
-    // For refunds/cancellations, the domain might not exist yet (Sumopod paid but Resellercamp never created it).
-    // We only update to 'active' when completed; otherwise mirror to a non-active state.
-    if (tx.domainId) {
-      const domainStatus = resolvedStatus === "completed" ? "active" : resolvedStatus;
-      await db.update(domains).set({ status: domainStatus as any }).where(eq(domains.id, tx.domainId));
+    // Only a confirmed upstream success touches the domain row. A failed
+    // renew/privacy must not flip an ACTIVE domain to expired/cancelled, and
+    // `action_required` is not a valid domains.status value.
+    if (tx.domainId && resolvedStatus === "completed") {
+      await db.update(domains).set({ status: "active" }).where(eq(domains.id, tx.domainId));
     }
 
     return { status: resolvedStatus === "action_required" ? "action_failed" : `reconciled_${resolvedStatus}`, error: err?.message || String(err) };

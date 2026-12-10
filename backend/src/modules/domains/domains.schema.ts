@@ -35,9 +35,20 @@ export const domainRenewSchema = t.Object({
 
 export const transferSchema = t.Object({
   domain_name: sanitizedString((v: string) => sanitizeDomain(v)),
-  auth_code: t.Optional(t.String()),
+  // Optional at the schema level so an empty code gets a clear message from
+  // orderTransferDomain (which requires it) instead of a raw validation error.
+  auth_code: t.Optional(t.String({ maxLength: 255 })),
+  customer_id: t.Optional(t.Numeric()),
+  nameservers: t.Optional(t.Array(
+    sanitizedString((v: string) => sanitizeNameserver(v), { minLength: 1 })
+  )),
   ...gatewaySelection,
 });
+
+// Body is optional: older clients POST `{}` or nothing at all.
+export const privacyBuySchema = t.Optional(t.Object({
+  ...gatewaySelection,
+}));
 
 export const nameserverSchema = t.Object({
   nameservers: t.Array(sanitizedString((v: string) => sanitizeNameserver(v), { minLength: 1 }), { minItems: 2 }),

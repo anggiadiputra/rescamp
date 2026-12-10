@@ -1038,7 +1038,9 @@ export function formatCustomerPrices(raw: Record<string, any>): Record<string, a
       price_restore: restorePrice,
       create_years: formatYearsMap(item.create || item.add || item.register),
       renew_years: formatYearsMap(item.renew),
-      privacy_protect: parsePrice(item.privacy_protect) || 70000,
+      // No made-up default: a missing privacy price must block a privacy
+      // charge (see getChargeablePriceInfo) instead of billing a guess.
+      privacy_protect: parsePrice(item.privacy_protect),
       currency: item.currency || "IDR",
     };
   }

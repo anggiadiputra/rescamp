@@ -3,6 +3,7 @@ import {
   getSystemSettings, updateSystemSettings,
   testKirisanConnection, testEmailConnection, testLiquidConnection,
   testDuitkuConnection, syncDuitkuChannels, updateDuitkuChannelOrder,
+  SECRET_SETTING_FIELDS,
 } from "./settings.service";
 import { AppError } from "../../lib/error";
 import { adminGuard, authGuard } from "../../middleware/auth";
@@ -25,30 +26,20 @@ const PUBLIC_SETTINGS_FIELDS = [
   "turnstile_site_key",
 ] as const;
 
-// Fields yang berisi secret — di-mask sebelum dikembalikan ke client
-const MASKED_SETTINGS_FIELDS = [
-  "sumopod_api_key",
-  "sumopod_webhook_secret",
-  "sumopod_webhook_token",
-  "kirisan_token",
-  "kirisan_channel_key",
-  "fonnte_token",
-  "smtp_pass",
-  "s3_access_key",
-  "s3_secret_key",
-  "turnstile_secret_key",
-  "reseller_api_key",
-  "liquid_api_key",
-  "duitku_api_key",
-];
+// Fields yang berisi secret — di-mask sebelum dikembalikan ke client.
+// Derived from the service's encrypted-field list so a newly added secret
+// (brevo_api_key was missed here) can never leak unmasked again.
+const MASKED_SETTINGS_FIELDS = [...SECRET_SETTING_FIELDS];
 
 function maskSettingsSecrets(settings: Record<string, string>): Record<string, string> {
   const masked = { ...settings };
   for (const field of MASKED_SETTINGS_FIELDS) {
     if (masked[field] && masked[field].length > 0) {
       const val = masked[field];
-      masked[field] = val.length > 8
-        ? val.slice(0, 4) + "••••" + val.slice(-4)
+      // Last 4 only, and only for long values: showing 4+4 revealed most of a
+      // short token. The "•" marker is what unmaskIfNecessary keys on.
+      masked[field] = val.length >= 16
+        ? "••••••••" + val.slice(-4)
         : "••••••••";
     }
   }

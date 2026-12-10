@@ -28,6 +28,7 @@ export async function checkWhatsApp(phone: string): Promise<{ registered: boolea
   try {
     const res = await fetch(`${apiUrl}/device`, {
       method: "POST",
+      signal: AbortSignal.timeout(10_000),
       headers: {
         Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",

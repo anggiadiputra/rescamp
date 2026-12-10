@@ -214,6 +214,9 @@ export async function sendEmail(
 
     const res = await fetch(`${cfg.kirisanApiUrl}/send`, {
       method: "POST",
+      // Login/register OTP requests await this send — never let a hung
+      // provider hold the HTTP request open until the server idle timeout.
+      signal: AbortSignal.timeout(15_000),
       headers: {
         Authorization: `Bearer ${cfg.kirisanToken}`,
         "Content-Type": "application/json",
@@ -252,6 +255,7 @@ export async function sendEmail(
 
   const res = await fetch("https://api.brevo.com/v3/smtp/email", {
     method: "POST",
+    signal: AbortSignal.timeout(15_000),
     headers: {
       "api-key": apiKey,
       "accept": "application/json",

@@ -8,6 +8,12 @@ export async function verifyTurnstileToken(token?: string, remoteip?: string): P
   // Read through the settings service so encrypted secrets are decrypted before
   // being submitted to Cloudflare Siteverify.
   const settings = await getSystemSettings();
+  // getSystemSettings() swallows DB errors and returns {} (a successful read
+  // always includes the default keys). Treating that as "Turnstile disabled"
+  // silently dropped bot protection whenever the settings read failed.
+  if (Object.keys(settings).length === 0) {
+    throw new AppError("Verifikasi keamanan sedang tidak tersedia. Silakan coba lagi.", 503);
+  }
 
   const isEnabled = settings.turnstile_enabled === "true";
   const secretKey = settings.turnstile_secret_key?.trim();
@@ -43,6 +49,7 @@ export async function verifyTurnstileToken(token?: string, remoteip?: string): P
     const res = await fetch(verifyUrl, {
       method: "POST",
       body: formData,
+      signal: AbortSignal.timeout(8_000),
     });
 
     const data: any = await res.json();

@@ -3,13 +3,10 @@ import { Card, TableSkeleton, Pagination, SearchBar } from "../components/ui";
 import { Tag } from "lucide-react";
 import { api } from "../lib/api";
 import { useCachedFetch } from "../contexts/DataCacheContext";
+import { formatRupiah } from "../lib/money";
 
 function fmtPrice(amount: any, currency: string = "IDR"): string {
-  if (!amount) return "-";
-  const num = Number(amount);
-  if (isNaN(num)) return "-";
-  const actual = num < 1000 ? num * 1000 : num;
-  return `${currency} ${Math.round(actual).toLocaleString("id-ID")}`;
+  return formatRupiah(amount, currency, "-");
 }
 
 export default function PricesPage() {

@@ -22,7 +22,12 @@ const root = join(fileURLToPath(new URL(".", import.meta.url)), "..");
 const distIndex = join(root, "dist", "index.html");
 const distApp = join(root, "dist", "app.html");
 const serverBundle = join(root, "dist-server", "entry-server.cjs");
-const settingsApi = "https://api.ekstensi.id/api/settings/public";
+// Override per environment (staging builds must not bake production SEO meta).
+const settingsApi = process.env.PRERENDER_SETTINGS_API || "https://api.ekstensi.id/api/settings/public";
+
+// JSON inside <script>: JSON.stringify does not escape "</script>", so an
+// admin-controlled seo_description could break out and inject HTML.
+const jsonForScript = (v) => JSON.stringify(v).replace(/</g, "\\u003c");
 
 // Stub browser-only API yang dipakai pada render server-side (Navbar/Settings).
 globalThis.localStorage = {
@@ -104,9 +109,9 @@ function buildMetaBlock(s) {
     {
       "@context": "https://schema.org",
       "@type": "WebSite",
-      "name": ${JSON.stringify(String(s.brand_name || "Ekstensi.id"))},
+      "name": ${jsonForScript(String(s.brand_name || "Ekstensi.id"))},
       "url": "https://dash.ekstensi.id/",
-      "description": ${JSON.stringify(String(s.seo_description || ""))},
+      "description": ${jsonForScript(String(s.seo_description || ""))},
       "potentialAction": {
         "@type": "SearchAction",
         "target": { "@type": "EntryPoint", "urlTemplate": "https://dash.ekstensi.id/domains/register?search={search_term_string}" },

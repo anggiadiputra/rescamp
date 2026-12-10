@@ -10,7 +10,8 @@ interface AuthContextType {
   user: User | null;
   loading: boolean;
   register: (data: any) => Promise<void>;
-  logout: () => void;
+  /** Resolves true once the server session is revoked; false if the request failed. */
+  logout: () => Promise<boolean>;
   refreshUser: () => Promise<User | null>;
 }
 
@@ -58,13 +59,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(res.user);
   }
 
-  function logout() {
-    api.post("/auth/logout").catch(() => {});
+  async function logout(): Promise<boolean> {
+    // Await the server: fire-and-forget left the session cookie valid when the
+    // request failed (e.g. offline), so the next reload on a shared computer
+    // logged the previous user straight back in.
+    try {
+      await api.post("/auth/logout");
+    } catch {
+      return false;
+    }
     // Clear all cached data (domains, customers, transactions, balance) so the
     // next user on a shared browser never sees the previous account's data from
     // the in-memory SWR cache.
     invalidateCache();
     setUser(null);
+    return true;
   }
 
   // Re-probe the session and sync the in-memory user with what the backend

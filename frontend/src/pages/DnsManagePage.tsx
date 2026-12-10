@@ -19,6 +19,13 @@ function getBadgeStyle(type: string) {
   return found?.badgeBg || "bg-gray-100 text-gray-800 border-gray-200";
 }
 
+// Every path segment is user data (TXT/DKIM values contain "/", SPF has "?",
+// values may contain "#", "%" or spaces) — unencoded, the request hit the
+// wrong path or was truncated, so such records could not be edited/deleted.
+function recordPath(domainId: string | undefined, type: string, hostname: string, value: string) {
+  return `/domains/${encodeURIComponent(domainId || "")}/dns/${encodeURIComponent(type)}/${encodeURIComponent(hostname)}/${encodeURIComponent(value)}`;
+}
+
 interface DnsRecord {
   type: string;
   hostname: string;
@@ -41,13 +48,14 @@ export default function DnsManagePage() {
   const [editingRecord, setEditingRecord] = useState<DnsRecord | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
+  const [failedTypes, setFailedTypes] = useState<string[]>([]);
 
   const fetchAllRecords = useCallback(async () => {
     setLoading(true);
     try {
       const results = await Promise.allSettled(
         RECORD_TYPES.map(async (t) => {
-          const data = await api.get<any[]>(`/domains/${id}/dns/${t.value}`);
+          const data = await api.get<any[]>(`/domains/${encodeURIComponent(id || "")}/dns/${t.value}`);
           const list = Array.isArray(data) ? data : [];
           return list.map((r: any) => ({
             type: t.value,
@@ -59,12 +67,18 @@ export default function DnsManagePage() {
       );
 
       const allFetched: DnsRecord[] = [];
-      results.forEach((res) => {
+      const failed: string[] = [];
+      results.forEach((res, i) => {
         if (res.status === "fulfilled") {
           allFetched.push(...res.value);
+        } else {
+          failed.push(RECORD_TYPES[i].value.toUpperCase());
         }
       });
       setRecords(allFetched);
+      // A failed type used to vanish silently — the table then claimed e.g.
+      // "no MX records", inviting duplicate or panicked edits.
+      setFailedTypes(failed);
     } catch (err: any) {
       toast(err.message || "Failed to load DNS records", "error");
     } finally {
@@ -91,7 +105,7 @@ export default function DnsManagePage() {
     }
     setSubmitting(true);
     try {
-      await api.post(`/domains/${id}/dns/${form.type}`, {
+      await api.post(`/domains/${encodeURIComponent(id || "")}/dns/${encodeURIComponent(form.type)}`, {
         hostname: form.hostname || "@",
         value: form.value,
         ttl: form.ttl,
@@ -116,14 +130,24 @@ export default function DnsManagePage() {
     setSubmitting(true);
     try {
       if (form.type !== editingRecord.type) {
-        await api.delete(`/domains/${id}/dns/${editingRecord.type}/${editingRecord.hostname}/${editingRecord.value}`);
-        await api.post(`/domains/${id}/dns/${form.type}`, {
+        // Add the new record FIRST, then remove the old one: if the add fails
+        // the original record is untouched (delete-then-add lost it).
+        await api.post(`/domains/${encodeURIComponent(id || "")}/dns/${encodeURIComponent(form.type)}`, {
           hostname: form.hostname || "@",
           value: form.value,
           ttl: form.ttl,
         });
+        try {
+          await api.delete(recordPath(id, editingRecord.type, editingRecord.hostname, editingRecord.value));
+        } catch (delErr: any) {
+          toast(`Record baru ditambahkan, tetapi record ${editingRecord.type.toUpperCase()} lama gagal dihapus: ${delErr?.message || "error"}. Hapus manual.`, "error");
+          setEditOpen(false);
+          setEditingRecord(null);
+          await fetchAllRecords();
+          return;
+        }
       } else {
-        await api.put(`/domains/${id}/dns/${editingRecord.type}/${editingRecord.hostname}/${editingRecord.value}`, {
+        await api.put(recordPath(id, editingRecord.type, editingRecord.hostname, editingRecord.value), {
           hostname: form.hostname || "@",
           value: form.value,
           ttl: form.ttl,
@@ -145,7 +169,7 @@ export default function DnsManagePage() {
     if (!confirm(`Are you sure you want to delete this ${r.type.toUpperCase()} record?`)) return;
     setSubmitting(true);
     try {
-      await api.delete(`/domains/${id}/dns/${r.type}/${r.hostname}/${r.value}`);
+      await api.delete(recordPath(id, r.type, r.hostname, r.value));
       toast("DNS record deleted successfully");
       await fetchAllRecords();
     } catch (err: any) {
@@ -208,6 +232,15 @@ export default function DnsManagePage() {
       </div>
 
       {/* Main Records Container */}
+      {failedTypes.length > 0 && (
+        <div role="alert" className="p-3 rounded-xl border border-amber-200 bg-amber-50 text-amber-900 text-xs flex items-center justify-between gap-3">
+          <span>
+            Record <strong>{failedTypes.join(", ")}</strong> gagal dimuat — daftar di bawah mungkin tidak lengkap. Jangan menambah ulang record yang sudah ada.
+          </span>
+          <button onClick={fetchAllRecords} className="font-semibold underline shrink-0">Muat ulang</button>
+        </div>
+      )}
+
       <Card className="p-0 overflow-hidden border border-gray-200/80 shadow-xs rounded-2xl">
         {/* Header Controls: Filter & Count Bar */}
         <div className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-100 bg-gray-50/70">

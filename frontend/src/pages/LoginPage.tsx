@@ -4,15 +4,13 @@ import { Card, Button, InfoBanner, TurnstileWidget, PasswordInput } from "../com
 import { api } from "../lib/api";
 import { useSettings } from "../contexts/SettingsContext";
 import { Mail, Lock, KeyRound } from "lucide-react";
+import { safeInternalPath } from "../lib/redirect";
 
 export default function LoginPage() {
   const { settings } = useSettings();
   const [searchParams] = useSearchParams();
-  // Open-redirect guard: only allow internal paths
-  const redirect = (() => {
-    const r = searchParams.get("redirect");
-    return r && r.startsWith("/") && !r.startsWith("//") ? r : "/domains";
-  })();
+  // Open-redirect guard: only same-origin paths (see safeInternalPath)
+  const redirect = safeInternalPath(searchParams.get("redirect"));
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");

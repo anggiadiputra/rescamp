@@ -10,7 +10,7 @@ const COUNTRIES = [
 
 export default function CompleteProfilePage() {
   const nav = useNavigate();
-  const { user, refreshUser } = useAuth();
+  const { user, loading: authLoading, refreshUser } = useAuth();
   const [form, setForm] = useState({
     company: "",
     address: "",
@@ -42,10 +42,16 @@ export default function CompleteProfilePage() {
   }
 
   useEffect(() => {
-    if (user && (user.role !== "customer" || user.hasProfile)) {
+    if (authLoading) return;
+    // A visitor without a session used to get a permanently blank page here.
+    if (!user) {
+      nav("/login?redirect=%2Fcomplete-profile", { replace: true });
+      return;
+    }
+    if (user.role !== "customer" || user.hasProfile) {
       nav("/dashboard");
     }
-  }, [user, nav]);
+  }, [user, authLoading, nav]);
 
   if (user?.role !== "customer" || user?.hasProfile) {
     return null;

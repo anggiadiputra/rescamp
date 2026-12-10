@@ -18,13 +18,24 @@ export default function DomainTransferPage() {
   }, [paramDomain]);
 
   async function submit() {
+    if (loading) return;
     if (!domain.includes(".")) { setError("Enter full domain name"); return; }
+    // The backend requires the EPP code (a transfer without it is paid for and then fails).
+    if (!authCode.trim()) { setError("Kode otorisasi (EPP/Auth Code) wajib diisi."); return; }
     setLoading(true);
     setError("");
     try {
-      await api.post("/domains/transfer", { domain_name: domain, auth_code: authCode || undefined });
-      toast("Transfer initiated for " + domain);
-      nav("/domains");
+      const res: any = await api.post("/domains/transfer", { domain_name: domain.trim(), auth_code: authCode.trim() });
+      const info = res?.data || res;
+      const orderId = info?.orderId || info?.order_id;
+      // The transfer is a paid order: take the user to its invoice (it used to
+      // jump to /domains and the invoice was never shown).
+      if (orderId) {
+        nav(`/billing/pay/${encodeURIComponent(orderId)}`);
+      } else {
+        toast("Transfer initiated for " + domain);
+        nav("/domains");
+      }
     } catch (err: any) { setError(err.message); }
     setLoading(false);
   }
@@ -44,7 +55,7 @@ export default function DomainTransferPage() {
               placeholder="example.com" />
           </div>
           <div>
-            <label className="text-xs font-bold text-gray-500 uppercase tracking-wider">Auth / EPP Code (optional)</label>
+            <label className="text-xs font-bold text-gray-500 uppercase tracking-wider">Auth / EPP Code *</label>
             <input value={authCode} onChange={(e) => setAuthCode(e.target.value)}
               className="w-full px-3.5 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-black font-mono"
               placeholder="EPP-XXXXXX" />

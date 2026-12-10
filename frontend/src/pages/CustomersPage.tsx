@@ -37,7 +37,8 @@ export default function CustomersPage() {
   const [deleteId, setDeleteId] = useState<number | string>(0);
   const [deleteName, setDeleteName] = useState("");
 
-  const { data, loading, isRefreshing, refetch } = useCachedFetch<PaginatedResponse<Customer>>(
+  const [deleting, setDeleting] = useState(false);
+  const { data, loading, isRefreshing, error: loadError, refetch } = useCachedFetch<PaginatedResponse<Customer>>(
     `customers:user:${user?.id || 0}:page:${page}`,
     async () => {
       try {
@@ -82,20 +83,24 @@ export default function CustomersPage() {
       setModalOpen(false);
       setEditMode(false);
       setForm(defaultForm);
-      refetch();
+      // Failures surface through `loadError` (banner) — don't leave an unhandled rejection.
+      refetch().catch(() => {});
     } catch (e: any) { toast(e.message, "error"); }
     setSaving(false);
   }
 
   async function doDelete() {
-    if (!deleteId) return;
+    if (!deleteId || deleting) return;
+    setDeleting(true);
     try {
-      await api.delete(`/customers/${deleteId}`);
+      await api.delete(`/customers/${encodeURIComponent(String(deleteId))}`);
       toast("Customer deleted successfully");
       setDeleteId(0);
-      refetch();
+      refetch().catch(() => {});
     } catch (e: any) {
       toast(e.message || "Failed to delete customer", "error");
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -148,7 +153,16 @@ export default function CustomersPage() {
         </div>
       </div>
 
-      {visibleCustomers.length === 0 && !search ? (
+      {loadError && (
+        <div role="alert" className="p-3 rounded-xl border border-red-200 bg-red-50 text-red-900 text-xs flex items-center justify-between gap-3">
+          <span>
+            Gagal memuat daftar customer{data ? " — data di bawah mungkin bukan yang terbaru" : ""}: {loadError?.message || "error"}
+          </span>
+          <button onClick={() => refetch().catch(() => {})} className="font-semibold underline shrink-0">Coba lagi</button>
+        </div>
+      )}
+
+      {loadError && !data ? null : visibleCustomers.length === 0 && !search ? (
           <EmptyState icon={User} title="Belum Ada Customer" description="Belum ada customer yang terhubung dengan akun Anda" />
       ) : visibleCustomers.length === 0 && search ? (
         <EmptyState icon={User} title="Customer Tidak Ditemukan" description="Coba gunakan kata kunci pencarian yang berbeda" />
@@ -371,7 +385,7 @@ export default function CustomersPage() {
         </div>
       </Modal>
 
-      <ConfirmDialog open={!!deleteId} title="Delete Customer Contact" message={`Delete ${deleteName}? This cannot be undone.`} onConfirm={doDelete} onClose={() => setDeleteId(0)} />
+      <ConfirmDialog open={!!deleteId} title="Delete Customer Contact" message={`Delete ${deleteName}? This cannot be undone.`} onConfirm={doDelete} onClose={() => setDeleteId(0)} loading={deleting} />
     </div>
   );
 }

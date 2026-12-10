@@ -203,6 +203,7 @@ export class SumopodClient {
     const cleanUrl = cfg.baseUrl.trim().replace(/\/payments$/, "").replace(/\/$/, "");
     try {
       const response = await fetch(`${cleanUrl}/payments/${paymentId}`, {
+        signal: AbortSignal.timeout(10_000),
         headers: {
           "X-Api-Key": cfg.apiKey,
         },
