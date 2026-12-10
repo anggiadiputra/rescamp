@@ -17,7 +17,11 @@ const pool = mysql.createPool({
   // cap, a burst of concurrent same-domain orders could build an unbounded
   // wait queue and pile up latency/timeouts (R1 hardening). Exceeding the cap
   // makes the caller error out fast instead of hanging.
-  queueLimit: 12,
+  // Both bounds come from env (DB_CONNECTION_LIMIT / DB_QUEUE_LIMIT) with the
+  // previous values as defaults, so capacity can be raised on a busy host
+  // without a code change.
+  connectionLimit: env.DB_CONNECTION_LIMIT,
+  queueLimit: env.DB_QUEUE_LIMIT,
 });
 
 export const db = drizzle(pool);
