@@ -869,8 +869,11 @@ export async function getDomain(userParam: any, lookup: string | number) {
     if (!row) throw new AppError("Domain not found", 404);
     user = row;
   }
+  // A missing role means least privilege (customer), never reseller — also
+  // for the tenant scope, which would otherwise take the reseller branch.
+  const userRole = user.role || "customer";
+  user = { ...user, role: userRole };
   const userId = user.id;
-  const userRole = user.role || "reseller";
 
   const conditions: any[] = [];
   const scope = await loadTenantScope(user);

@@ -1248,7 +1248,17 @@ async function processWebhookPayloadCore(
     await db.update(transactions).set({
       status: resolvedStatus as any,
       metadata: updatedMetaStr,
-    }).where(and(eq(transactions.id, tx.id), eq(transactions.status, "processing_domain")));
+    }).where(and(
+      eq(transactions.id, tx.id),
+      // An upstream-confirmed success must also settle a row the stuck
+      // recovery parked in action_required meanwhile (same as the success
+      // path) — otherwise the retry sweeper provisions it a second time.
+      // A failure only updates the row this attempt still owns, so it never
+      // overwrites the retry sweeper's metadata (retryCount).
+      resolvedStatus === "completed"
+        ? inArray(transactions.status, ["processing_domain", "action_required"])
+        : eq(transactions.status, "processing_domain"),
+    ));
 
     // Only a confirmed upstream success touches the domain row. A failed
     // renew/privacy must not flip an ACTIVE domain to expired/cancelled, and

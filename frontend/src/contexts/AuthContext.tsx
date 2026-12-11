@@ -66,6 +66,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await api.post("/auth/logout");
     } catch {
+      // /auth/logout answers 200 for expired/idle sessions too (and clears the
+      // cookie), so a failure here means the cookie may still be live.
       return false;
     }
     // Clear all cached data (domains, customers, transactions, balance) so the
