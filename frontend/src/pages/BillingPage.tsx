@@ -166,6 +166,9 @@ export default function BillingPage() {
 
   const returnStatus = searchParams.get("status");
   const returnOrderId = searchParams.get("order_id");
+  // Sumopod returns with ?status=success, Duitku with ?status=return — both are
+  // "back from the gateway"; the banner below verifies the real status.
+  const isGatewayReturn = returnStatus === "success" || returnStatus === "return";
   // The gateway's ?status=success redirect is NOT proof of payment (it can
   // arrive before the webhook, for an unpaid VA, or be typed by hand). The
   // banner reflects what the server says about the order.
@@ -245,16 +248,20 @@ export default function BillingPage() {
     });
   }, [page, statusFilter, isCustomer, perPage, categoryTab, debouncedSearch]);
 
+  // The list reloads whenever page/filter/search change.
+  useEffect(() => { fetchTxns(); }, [fetchTxns]);
+  // Latest fetchTxns for the status check below, which must NOT restart on
+  // every page/filter change (it is keyed on the gateway return only).
+  const fetchTxnsRef = useRef(fetchTxns);
+  fetchTxnsRef.current = fetchTxns;
+
   useEffect(() => {
     if (!returnOrderId) {
-      setReturnCheck(returnStatus === "success" ? { state: "unknown", orderId: "" } : null);
-      fetchTxns();
+      setReturnCheck(isGatewayReturn ? { state: "unknown", orderId: "" } : null);
       return;
     }
     let cancelled = false;
     setReturnCheck({ state: "checking", orderId: returnOrderId });
-    // Load the list right away; the status re-check below can take a while.
-    fetchTxns();
     (async () => {
       // The webhook often lands a few seconds after the redirect: re-check briefly.
       for (let attempt = 0; attempt < 5 && !cancelled; attempt++) {
@@ -279,10 +286,10 @@ export default function BillingPage() {
         await new Promise((r) => setTimeout(r, 3000));
       }
       // Refresh once more so the list reflects the confirmed status.
-      if (!cancelled) fetchTxns();
+      if (!cancelled) fetchTxnsRef.current();
     })();
     return () => { cancelled = true; };
-  }, [fetchTxns, returnStatus, returnOrderId]);
+  }, [isGatewayReturn, returnOrderId]);
 
   function clearReturnStatus() {
     searchParams.delete("status");
@@ -350,7 +357,7 @@ export default function BillingPage() {
         </div>
       )}
 
-      {returnStatus === "success" && returnCheck && returnCheck.state !== "paid" && (
+      {isGatewayReturn && returnCheck && returnCheck.state !== "paid" && (
         <div className={`p-4 rounded-2xl border text-sm flex items-start justify-between gap-3 ${
           returnCheck.state === "failed" ? "bg-red-50 border-red-200 text-red-900" : "bg-amber-50 border-amber-200 text-amber-900"
         }`}>
@@ -384,7 +391,7 @@ export default function BillingPage() {
         </div>
       )}
 
-      {returnStatus === "success" && returnCheck?.state === "paid" && (
+      {isGatewayReturn && returnCheck?.state === "paid" && (
         <div className="p-5 bg-emerald-50 border border-emerald-200 rounded-2xl shadow-xs space-y-3 animate-fade-in text-emerald-950">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-start gap-3">

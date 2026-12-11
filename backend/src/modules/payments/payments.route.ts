@@ -205,9 +205,20 @@ export const paymentRoutes = new Elysia({ prefix: "/payments" })
           return "Status Check Failed";
         }
         if (!confirmed) {
+          // Non-200 so Duitku RETRIES: its status API can lag the callback, and
+          // a 200 here dropped a genuinely paid order for good. Record it so an
+          // unconfirmed (possibly replayed) callback is visible to operators.
           console.warn(`[duitku callback] resultCode 00 not confirmed by checkStatus for ${merchantOrderId}`);
-          set.status = 200;
-          return "OK";
+          const { reportPaymentOutcome } = await import("../../lib/payment-observability");
+          await reportPaymentOutcome({
+            orderId: String(merchantOrderId),
+            paymentId: tx.paymentId,
+            gateway: "duitku",
+            eventType: "payment.completed",
+            outcome: "duitku_unconfirmed",
+          }).catch(() => {});
+          set.status = 503;
+          return "Status Not Confirmed";
         }
       }
 

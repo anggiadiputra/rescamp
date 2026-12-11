@@ -31,7 +31,8 @@ export const authRoutes = new Elysia({ prefix: "/auth" })
     detail: { tags: ["Auth"], summary: "Reset password with token" },
   })
   .post("/logout", h.logout, {
-    beforeHandle: authGuard,
+    // No authGuard: logout must also work (and clear the cookie) for an
+    // expired/idle session — see h.logout.
     detail: { tags: ["Auth"], summary: "Logout and clear session cookie" },
   })
   // Registration - standard limit (10/minute). Login sessions are issued only

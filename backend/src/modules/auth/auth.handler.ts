@@ -73,10 +73,38 @@ export async function login(ctx: any) {
   return { data: { user: result.user } };
 }
 
+// Deliberately NOT behind authGuard: an expired/idle session must still be
+// able to log out. Behind the guard, such a request got 401 before the cookie
+// was cleared, and because inactivity is tracked per user, that leftover
+// cookie came back to life as soon as the user was active elsewhere.
 export async function logout(ctx: any) {
-  const userId = Number(ctx.authUser?.sub);
-  if (userId) await svc.revokeSessions(userId);
+  // Always drop this browser's cookie, whatever state the token is in.
   clearAuthCookie(ctx);
+
+  const header = ctx.headers?.["authorization"] || ctx.headers?.["Authorization"];
+  const token = typeof header === "string" && header.startsWith("Bearer ")
+    ? header.slice(7).trim()
+    : readCookie(ctx.headers?.["cookie"], "token") || null;
+  if (!token) return { success: true, message: "Logged out" };
+
+  let userId = 0;
+  try {
+    // Signature + absolute expiry only: an idle-expired or revoked token is
+    // still this user's, and revoking it kills every copy of that cookie.
+    userId = Number((await verifyToken(token)).sub);
+  } catch {
+    // Forged or past its absolute expiry: nothing left to revoke.
+    return { success: true, message: "Logged out" };
+  }
+  if (userId) {
+    try {
+      await svc.revokeSessions(userId);
+    } catch (err: any) {
+      console.error("[auth] logout revoke failed:", err?.message || err);
+      ctx.set.status = 503;
+      return { error: "Logout gagal diproses. Silakan coba lagi.", statusCode: 503 };
+    }
+  }
   return { success: true, message: "Logged out" };
 }
 
